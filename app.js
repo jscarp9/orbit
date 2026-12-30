@@ -33,10 +33,11 @@ const say=(m,act,fn)=>{const t=$('#toast');clearTimeout(say.t);t.innerHTML=`<spa
 // ---------- store ----------
 // Every record is written to memory, localStorage and IndexedDB at once, then to the cloud.
 // Records merge item by item (newest edit of each item wins) and deletes only mark an item, so no copy can wipe another.
-const HOSTED=!window.claude,VER='1.3',PRE='orbit1:',S={day:{},food:{},meal:{},set:{m:{}}};
-const mergeMap=(a={},b={})=>{const o={...a};for(const k in b)if(!o[k]||(b[k].u||0)>(o[k].u||0))o[k]=b[k];return o};
-const merge=(t,a,b)=>!a?b:!b?a:t==='day'?{d:a.d||b.d,e:mergeMap(a.e,b.e),m:mergeMap(a.m,b.m)}:t==='set'?{m:mergeMap(a.m,b.m)}:(b.u||0)>(a.u||0)?b:a;
-const canon=o=>o&&typeof o==='object'?Array.isArray(o)?'['+o.map(canon)+']':'{'+Object.keys(o).sort().map(k=>k+':'+canon(o[k]))+'}':JSON.stringify(o);
+const HOSTED=!window.claude,VER='1.4',PRE='orbit1:',S={day:{},food:{},meal:{},set:{m:{}}};
+const newer=(a,b)=>!a?b:!b?a:(b.u||0)!==(a.u||0)?(b.u||0)>(a.u||0)?b:a:canon(b)>canon(a)?b:a;
+const mergeMap=(a={},b={})=>{const o={...a};for(const k in b)o[k]=newer(o[k],b[k]);return o};
+const merge=(t,a,b)=>!a?b:!b?a:t==='day'?{d:a.d||b.d,e:mergeMap(a.e,b.e),m:mergeMap(a.m,b.m)}:t==='set'?{m:mergeMap(a.m,b.m)}:newer(a,b);
+const canon=o=>o&&typeof o==='object'?Array.isArray(o)?'['+o.map(canon)+']':'{'+Object.keys(o).filter(k=>o[k]!==undefined).sort().map(k=>k+':'+canon(o[k]))+'}':JSON.stringify(o);
 const same=(a,b)=>canon(a)===canon(b);
 const split=k=>{const i=k.indexOf(':');return i<0?[k,'']:[k.slice(0,i),k.slice(i+1)]};
 const mem=k=>{const[t,i]=split(k);return t==='set'?S.set:S[t][i]};
@@ -49,7 +50,7 @@ const dirty=new Set();
 const saveDirty=()=>{if(HOSTED)return;try{localStorage.setItem(PRE+'dirty',JSON.stringify([...dirty]))}catch{}};
 const small=k=>!HOSTED||!idb||k==='set'||k.startsWith('day:')&&k.slice(4)>=shift(today(),-21);
 const persist=k=>{const v=mem(k);let ok=false;try{if(small(k)){localStorage.setItem(PRE+k,JSON.stringify(v));ok=true}else localStorage.removeItem(PRE+k)}catch{}idbPut('kv',k,clone(v));localOK=ok||!!idb};
-const put=(k,v)=>{setMem(k,v);persist(k);if(!HOSTED)dirty.add(k);saveDirty();queue()};
+const put=(k,v)=>{setMem(k,v);persist(k);if(!HOSTED)dirty.add(k);else if(SY.code){sd.add(k);hq()}saveDirty();queue()};
 async function loadLocal(){
   try{for(let i=0;i<localStorage.length;i++){const q=localStorage.key(i);if(!q?.startsWith(PRE))continue;const k=q.slice(PRE.length);let v;try{v=JSON.parse(localStorage.getItem(q))}catch{continue}if(k==='dirty'){v.forEach(x=>dirty.add(x));continue}setMem(k,merge(split(k)[0],mem(k),v))}}catch{}
   idb=await openIdb();const all=await idbAll('kv');for(const k in all)setMem(k,merge(split(k)[0],mem(k),all[k]));
@@ -91,6 +92,67 @@ async function connect(){
   db.doc(base+'/settings').onSnapshot(s=>{let ch=false;if(s.exists)ch=take('set',s.data());if(!s.metadata.fromCache){if(!s.exists&&Object.keys(S.set.m).length)dirty.add('set');ready.set=1;queue(50)}if(ch)refresh()},lost);
 }
 addEventListener('visibilitychange',()=>{if(document.hidden){clearTimeout(qt);flush()}else{if(view.date===lastToday&&today()!==lastToday)view.date=today();lastToday=today();refresh()}});
+// ---------- online backup (hosted version only) ----------
+// Everything is encrypted here with a key made from the recovery code. The server gets scrambled records under scrambled
+// names and can read neither. Records are combined item by item, the same way local copies are, so no phone overwrites another.
+const SRV=location.hostname==='localhost'&&(()=>{try{return localStorage.getItem('orbit1_srv')}catch{}})()||'https://orbit-save.jscarp961.workers.dev';
+const SY={code:'',id:'',key:null,mac:null,since:0,rec:{},last:0,saved:false},sd=new Set(),ABC='0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+let sdb=null,sbusy=false,st=0,sback=4000,snames={};
+const enc=s=>new TextEncoder().encode(s),hex=b=>[...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('');
+const b64=u=>{let s='';for(let i=0;i<u.length;i+=32768)s+=String.fromCharCode(...u.subarray(i,i+32768));return btoa(s)},ub64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+const chkCh=v=>ABC[v.reduce((a,x,i)=>a+x*(i*2+1),7)%32],newCode=()=>{const v=[...crypto.getRandomValues(new Uint8Array(24))].map(x=>x&31);return v.map(x=>ABC[x]).join('')+chkCh(v)};
+const readCode=s=>{const c=String(s).toUpperCase().replace(/O/g,'0').replace(/[IL]/g,'1').replace(/[^0-9A-Z]/g,''),v=[...c].map(x=>ABC.indexOf(x));return c.length===25&&!v.includes(-1)&&chkCh(v.slice(0,24))===c[24]?c:null};
+const showCode=c=>c.match(/.{5}/g).join('-');
+async function useCode(code){const base=await crypto.subtle.importKey('raw',enc(code),'HKDF',false,['deriveKey','deriveBits']),p=i=>({name:'HKDF',hash:'SHA-256',salt:enc('orbit-save-1'),info:enc(i)});
+  const[id,key,mac]=await Promise.all([crypto.subtle.deriveBits(p('id'),base,256),crypto.subtle.deriveKey(p('data'),base,{name:'AES-GCM',length:256},false,['encrypt','decrypt']),crypto.subtle.deriveKey(p('names'),base,{name:'HMAC',hash:'SHA-256',length:256},false,['sign'])]);snames={};return{code,id:hex(id),key,mac}}
+const sname=async k=>snames[k]??=hex(await crypto.subtle.sign('HMAC',SY.mac,enc(k)));
+const seal=async(n,o)=>{const iv=crypto.getRandomValues(new Uint8Array(12)),c=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:enc(n)},SY.key,enc(JSON.stringify(o)))),u=new Uint8Array(12+c.length);u.set(iv);u.set(c,12);return b64(u)};
+const unseal=async(n,d)=>{const u=ub64(d);return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:u.subarray(0,12),additionalData:enc(n)},SY.key,u.subarray(12))))};
+const outV=k=>{const v=mem(k);if(k!=='set')return v;const{usdaKey,...m}=v.m;return{m}}; // the USDA key stays on this phone
+const h53=s=>{let a=0xdeadbeef,b=0x41c6ce57;for(let i=0;i<s.length;i++){const c=s.charCodeAt(i);a=Math.imul(a^c,2654435761);b=Math.imul(b^c,1597334677)}a=Math.imul(a^a>>>16,2246822507)^Math.imul(b^b>>>13,3266489909);b=Math.imul(b^b>>>16,2246822507)^Math.imul(a^a>>>13,3266489909);return(b>>>0).toString(36)+(a>>>0).toString(36)};
+const sig=k=>h53(canon(outV(k))),allKeys=()=>[...['day','food','meal'].flatMap(t=>Object.keys(S[t]).map(i=>t+':'+i)),...(Object.keys(outV('set').m).length?['set']:[])];
+const sSave=()=>{const{code,since,rec,last,saved}=SY;try{if(code)localStorage.setItem('orbit1_sync',JSON.stringify({code,last,saved}));else localStorage.removeItem('orbit1_sync')}catch{}try{sdb?.transaction('s','readwrite').objectStore('s').put({code,since,rec:{...rec},last,saved},'state')}catch{}};
+async function sLoad(){if(!HOSTED||!crypto?.subtle)return;
+  sdb=await new Promise(r=>{try{const q=indexedDB.open('orbit1sync',1);q.onupgradeneeded=()=>q.result.createObjectStore('s');q.onsuccess=()=>r(q.result);q.onerror=()=>r(null);setTimeout(()=>r(null),2500)}catch{r(null)}});
+  const a=sdb&&await new Promise(r=>{try{const q=sdb.transaction('s').objectStore('s').get('state');q.onsuccess=()=>r(q.result);q.onerror=()=>r(null)}catch{r(null)}});let l=null;try{l=JSON.parse(localStorage.getItem('orbit1_sync'))}catch{}
+  const code=a?.code||(a?'':l?.code);if(!code)return;Object.assign(SY,await useCode(code),{since:a?.since||0,rec:a?.rec||{},last:a?.last||l?.last||0,saved:!!(a?.saved||l?.saved)});
+  for(const k of allKeys())if(SY.rec[k]?.h!==sig(k))sd.add(k);setState('saving');hsync()}
+const hq=(ms=1500)=>{if(!SY.code)return;setState('saving');clearTimeout(st);st=setTimeout(hsync,ms)};
+async function call(b){const c=new AbortController(),t=setTimeout(()=>c.abort(),25000);try{const r=await fetch(SRV+'/sync',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b),signal:c.signal});const j=await r.json();if(!r.ok)throw{code:j.error||'server'};return j}catch(e){throw typeof e?.code==='string'?e:{code:'net'}}finally{clearTimeout(t)}}
+async function hsync(){
+  if(!SY.code||sbusy)return;sbusy=true;clearTimeout(st);const me=SY.code;let ch=false,bad=null;
+  try{for(let round=0;round<400;round++){
+    const put=[],sent={};let size=0;
+    for(const k of[...sd]){if(put.length>=80||size>1100000)break;if(!mem(k)){sd.delete(k);continue}const n=await sname(k),h=sig(k);if(SY.rec[k]?.h===h){sd.delete(k);continue}const d=await seal(n,{k,v:outV(k)});if(d.length>690000){console.warn('too big',k);sd.delete(k);continue}put.push({k:n,d,base:SY.rec[k]?.rev||0});sent[n]=[k,h];size+=d.length}
+    const r=await call({id:SY.id,since:SY.since,put});if(SY.code!==me)return;
+    if(!r.exists&&!put.length&&Object.keys(SY.rec).length){SY.rec={};SY.since=0;allKeys().forEach(k=>sd.add(k));continue} // server was emptied: send everything again
+    for(const n in r.ok)if(sent[n]){const[k,h]=sent[n];SY.rec[k]={rev:r.ok[n],h};if(sig(k)===h)sd.delete(k)}
+    const got=new Set();
+    for(const x of r.recs){got.add(x.k);let o;try{o=await unseal(x.k,x.d)}catch{bad='read';continue}const{k,v}=o,t=split(k)[0];if(!['day','food','meal','set'].includes(t)||await sname(k)!==x.k)continue;
+      const cur=mem(k),m=merge(t,cur,v);if(!same(m,cur)){setMem(k,m);persist(k);ch=true}SY.rec[k]={rev:Math.max(x.rev,SY.rec[k]?.rev||0),h:h53(canon(v))};if(sig(k)!==SY.rec[k].h)sd.add(k);else sd.delete(k)}
+    for(const n of r.stale)if(!got.has(n)&&sent[n])SY.rec[sent[n][0]]={rev:0,h:''};
+    SY.since=r.rev;if(ch){refresh();ch=false}
+    if(!r.more&&!sd.size)break}
+    SY.last=Date.now();sback=4000;sSave();setState(bad?'off':'ok')}
+  catch(e){console.warn('backup',e?.code||e);SY.err=e?.code||'net';sSave();setState('off');sback=Math.min(sback*2,300000);st=setTimeout(hsync,sback)}
+  finally{sbusy=false;if(SY.code===me&&sd.size&&state!=='off')hq(800)}}
+addEventListener('online',()=>hq(300));addEventListener('visibilitychange',()=>{if(!SY.code)return;if(document.hidden){if(sd.size)hsync()}else hq(300)});
+async function startSync(code,join){const u=await useCode(code);const r=await call({id:u.id,since:0,put:[]});if(join&&!r.exists)throw{code:'none'};
+  Object.assign(SY,u,{since:0,rec:{},last:0,saved:!!join,err:null});sd.clear();allKeys().forEach(k=>sd.add(k));sSave();setState('saving');await hsync()}
+const ago=t=>{const m=Math.round((Date.now()-t)/6e4);return!t?'not yet':m<1?'just now':m<60?m+' min ago':m<1440?Math.round(m/60)+' hr ago':Math.round(m/1440)+' days ago'};
+function codeSheet(first){sheet('Your recovery code',(M,F)=>{const c=showCode(SY.code);M.innerHTML=`<p style="margin-top:6px">This code is the only way to get your data back on another phone. Nobody can reset it, including me and Cloudflare.</p>
+  <p class="n" style="font-size:27px;font-weight:600;line-height:1.5;text-align:center;letter-spacing:.04em;margin:22px 0;user-select:all;-webkit-user-select:all">${c.replace(/-/g,'<wbr>-')}</p>
+  <button class="btn alt" id="cc">Copy it</button>${navigator.share?'<button class="btn alt" id="cs" style="margin-top:10px">Share it to Notes or Passwords</button>':''}<p class="dim sm" style="margin-top:14px">Keep it somewhere that is not only on this phone, like your password manager or an iCloud note. Anyone who has it can read your food log, so do not post it.</p>`;
+  $('#cc',M).onclick=()=>navigator.clipboard.writeText(c).then(()=>say('Copied. Now paste it somewhere safe.'),()=>say('Press and hold the code to copy it'));const s=$('#cs',M);if(s)s.onclick=()=>navigator.share({title:'Orbit recovery code',text:'Orbit recovery code: '+c}).catch(()=>{});
+  F.hidden=false;F.innerHTML=`<button class="btn">${SY.saved?'Done':'I saved it'}</button>`;$('button',F).onclick=()=>{SY.saved=true;sSave();pop();if(stack.at(-1)?.sync)stack.at(-1).draw()}})}
+function joinSheet(){sheet('Use a recovery code',(M,F)=>{M.innerHTML=`<p style="margin-top:6px">Type the code from your other phone. What is on this phone stays, and the two are combined.</p><label class="fl" style="margin-top:14px">Recovery code<input id="rc" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXXX-XXXXX-XXXXX-XXXXX-XXXXX"></label><p class="note bad" id="re" hidden></p>`;F.hidden=false;F.innerHTML='<button class="btn">Bring it back</button>';
+  const b=$('button',F),er=t=>{const e=$('#re',M);e.textContent=t;e.hidden=false;b.disabled=false;b.textContent='Bring it back'};b.onclick=async()=>{const c=readCode($('#rc',M).value);if(!c)return er('That code does not look right. Check each group of five.');b.disabled=true;b.textContent='Bringing it back…';
+    try{await startSync(c,true);if(!M.isConnected)return;popAll();say(state==='ok'?'Everything is back':'Still bringing it back. Keep Orbit open.')}catch(e){er(e.code==='none'?'No backup was found for that code.':'Could not reach the backup. Check your connection and try again.')}}})}
+const syncBox=()=>!SY.code?`<h2 class="sec">Automatic backup</h2><p class="dim">Keeps a scrambled copy online that only your recovery code can open. After that it runs by itself.</p><button class="btn" id="aOn" style="margin-top:12px">Turn on automatic backup</button><button class="btn alt" id="aJ" style="margin-top:10px">I have a recovery code</button>`
+  :`<h2 class="sec">Automatic backup</h2><div class="set"><span class="grow">Last backed up</span><b>${ago(SY.last)}</b></div><button class="set" id="aC"><span class="grow">Recovery code</span><b style="color:${SY.saved?'inherit':'var(--gold2)'}">${SY.saved?'Show':'Save it now'}</b></button><button class="set" id="aN"><span class="grow">Back up now</span></button><button class="set" id="aX"><span class="grow dim">Stop backing up this phone</span></button>`;
+function wireSync(M,sh){const on=$('#aOn',M);if(on)on.onclick=async()=>{on.disabled=true;on.textContent='Turning it on…';try{await startSync(newCode());sh.draw();codeSheet(true)}catch(e){on.disabled=false;on.textContent='Turn on automatic backup';say(e.code==='full'?'The backup server is full':'Could not reach the backup server. Try again in a minute.')}};
+  const j=$('#aJ',M),c=$('#aC',M),n=$('#aN',M),x=$('#aX',M);if(j)j.onclick=joinSheet;if(c)c.onclick=()=>codeSheet();if(n)n.onclick=async()=>{sback=4000;await hsync();sh.draw();say(state==='ok'?'Backed up':'Could not reach the backup right now')};
+  if(x)x.onclick=()=>{if(!SY.saved)return codeSheet();if(x.dataset.sure){const old=SY.code;Object.assign(SY,{code:'',id:'',key:null,mac:null,since:0,rec:{},last:0,saved:false});sd.clear();sSave();setState('local');sh.draw();render();say('Automatic backup is off','Undo',()=>startSync(old,true).then(()=>render(),()=>say('Could not turn it back on')))}else{x.dataset.sure=1;$('span',x).textContent='Tap again to stop. The online copy stays where it is.'}}}
 const pref=k=>S.set.m[k]?.v??DEF[k],setPref=(k,v)=>put('set',{m:{...S.set.m,[k]:{v,u:Date.now()}}});
 
 // ---------- foods + search ----------
@@ -161,6 +223,7 @@ function render(){
 const head=(title,mid='')=>`<div class="top">${mid||`<h1>${title}</h1>`}<button class="ic" id="sync">${ic('cloud')}</button><button class="ic" id="gear" aria-label="Settings">${ic('gear')}</button></div>`;
 const wireHead=()=>{setState(state);$('#sync').onclick=syncSheet;$('#gear').onclick=settingsSheet;$$('[data-mv]').forEach(b=>b.onclick=()=>{view.date=shift(view.date,+b.dataset.mv);render()});$$('[data-day]').forEach(b=>b.onclick=()=>{view.date=b.dataset.day;render()});const t=$('#dateT');if(t)t.onclick=()=>{view.date=today();render()}};
 const dateHead=()=>head('',`<button class="ic" data-mv="-1" aria-label="Previous day" style="margin-left:-12px">${ic('back')}</button><h1><button id="dateT">${esc(nice(view.date))}</button></h1><button class="ic" data-mv="1" aria-label="Next day">${ic('fwd')}</button>`);
+const inst0=()=>HOSTED&&matchMedia('(pointer:coarse)').matches&&!navigator.standalone&&!matchMedia('(display-mode:standalone)').matches;
 const guessSlot=()=>{const h=new Date().getHours()+new Date().getMinutes()/60,n=slots().length,es=live(view.date);if(view.date!==today()){for(let i=0;i<n;i++)if(!es.some(e=>e.m===i))return i;return n-1}return Math.min(n-1,h<5.2?0:h<11?1:h<15.5?2:h<18.7?3:4)};
 function week(){const d=dt(view.date),mon=shift(view.date,-((d.getDay()+6)%7));return`<div class="week">${[0,1,2,3,4,5,6].map(i=>{const x=shift(mon,i),k=live(x).reduce((a,e)=>a+ek(e),0),v=Math.min(100,k/goals(x).kcal*100);return`<button data-day="${x}" class="${x===view.date?'on':''} ${x>today()?'fut':''}" aria-label="${esc(nice(x))}, ${Math.round(k)} calories">${'MTWTFSS'[i]}<i style="--v:${v}"><b>${dt(x).getDate()}</b></i></button>`}).join('')}</div>`}
 const ringXY=(r,p)=>{const a=p*2*Math.PI-Math.PI/2;return[156+r*Math.cos(a),140+r*Math.sin(a)]};
@@ -181,9 +244,10 @@ function vToday(){
   <section class="bym"><header><h2>Calories by meal</h2><span class="n">${fmt(t.kcal,'kcal')} <span class="dim">kcal</span></span></header><div>${slots().map((s,i)=>{const k=mk[i];return`<button data-jump="${i}" aria-label="${esc(s)}, ${fmt(k,'kcal')} calories"><b class="n ${k?'':'dim'}">${fmt(k,'kcal')}</b><div class="bar"><i style="width:${t.kcal?k/t.kcal*100:0}%"></i></div><span>${esc(s)}</span></button>`}).join('')}</div></section>
   ${slots().map((s,i)=>{const l=es.filter(e=>e.m===i).sort((a,b)=>a.o-b.o),x=total(l).t,y=live(shift(d,-1)).filter(e=>e.m===i);return`<section class="slot" id="slot${i}"><header><div class="grow"><h2>${esc(s)}</h2>${l.length?`<div class="dim xs">P ${Math.round(x.p)}, C ${Math.round(x.c)}, F ${Math.round(x.f)} g</div>`:''}</div><div class="kc n ${l.length?'':'dim'}">${fmt(mk[i],'kcal')}<small> kcal</small></div>${l.length?`<button class="ic" data-menu="${i}" aria-label="${esc(s)} options">${ic('dots')}</button>`:''}<button class="ic" data-add="${i}" aria-label="Add to ${esc(s)}" style="color:var(--gold2)">${ic('plus')}</button></header>${!l.length&&y.length?`<button class="link" data-copy="${i}">Copy yesterday, ${fmt(total(y).t.kcal,'kcal')} kcal</button>`:''}${l.map(e=>`<button class="it" data-e="${esc(e.id)}"><div class="t"><span>${esc(food(e.f)?.name||e.n)}</span><span class="dim xs">${e.x?'Quick add':amtText(e)}</span></div><div class="n">${fmt(ek(e),'kcal')}</div></button>`).join('')}</section>`}).join('')}
   <button class="low" id="burn" style="margin:0"><span class="grow">Burn and deficit</span><span class="n dim">${b&&(b.work||S.day[d]?.m?.st)?`about ${fmt(b.all-t.kcal,'kcal')} kcal under burn`:'Add steps and workout'}</span></button>`;
-  const nd=HOSTED?Object.keys(S.day).filter(x=>live(x).length).sort():[],bk=pref('bk'),due=nd.length>=5&&(!bk||bk<shift(today(),-7)),inst=HOSTED&&matchMedia('(pointer:coarse)').matches&&!navigator.standalone&&!matchMedia('(display-mode:standalone)').matches;
+  const nd=HOSTED?Object.keys(S.day).filter(x=>live(x).length).sort():[],bk=pref('bk'),due=!SY.code&&nd.length>=5&&(!bk||bk<shift(today(),-7)),cta=!HOSTED||inst0()?'':SY.code?SY.saved?'':'Save your recovery code':nd.length?'Turn on automatic backup':!mine().length&&!meals().length?'Moving from another phone?':'',inst=inst0();
   if(inst)$('.week').insertAdjacentHTML('beforebegin',`<p class="note"><b>Put Orbit on your Home Screen before you start logging.</b> In Safari tap Share, then Add to Home Screen, and open it from the new icon. The icon keeps its own log, separate from this browser tab.</p>`);
-  if(due){$('#burn').insertAdjacentHTML('afterend',`<button class="low" id="bkN" style="margin:0"><span class="grow">${bk?'Your last backup is over a week old':'You have not saved a backup yet'}</span><b style="color:var(--gold2)">Back up</b></button>`);$('#bkN').onclick=syncSheet}
+  if(cta){$('#burn').insertAdjacentHTML('afterend',`<button class="low" id="abN" style="margin:0"><span class="grow">${cta}</span><b style="color:var(--gold2)">${SY.code?'Show code':nd.length?'Set up':'Restore'}</b></button>`);$('#abN').onclick=()=>SY.code?codeSheet():nd.length?syncSheet():joinSheet()}
+  if(due&&!cta){$('#burn').insertAdjacentHTML('afterend',`<button class="low" id="bkN" style="margin:0"><span class="grow">${bk?'Your last backup is over a week old':'You have not saved a backup yet'}</span><b style="color:var(--gold2)">Back up</b></button>`);$('#bkN').onclick=syncSheet}
   wireHead();$$('[data-ty]').forEach(x=>x.onclick=()=>{setM(d,'type',x.dataset.ty);render()});
   $$('[data-jump]').forEach(x=>x.onclick=()=>$('#slot'+x.dataset.jump).scrollIntoView({behavior:matchMedia('(prefers-reduced-motion:reduce)').matches?'auto':'smooth',block:'center'}));
   $$('[data-add]').forEach(x=>x.onclick=()=>addSheet(+x.dataset.add));
@@ -260,7 +324,7 @@ function vFoods(){
   <h2 class="sec">My meals</h2>${M.length?M.map(x=>{const t=mealTot(x);return`<button class="it" data-m="${esc(x.id)}"><div class="t"><span>${esc(x.name)}</span><span class="dim xs">${mealSub(x)}</span></div><div class="n">${fmt(mealKc(x),'kcal')}</div></button>`}).join(''):'<p class="dim" style="padding:8px 0">Save anything you eat a lot, like your yogurt bowl, and log it in one tap. You can also save a meal straight from the Today page.</p>'}
   <h2 class="sec">My foods</h2>${F.length?F.map(f=>foodRow(f)).join(''):'<p class="dim" style="padding:8px 0">Foods you add from a label show up here.</p>'}
   <p class="dim xs" style="margin-top:22px">Library: ${BASE.length.toLocaleString('en-US')} foods from USDA Standard Reference and Foundation Foods (April 2025).${HOSTED?' Name brands: USDA Global Branded Food Products Database and Open Food Facts (ODbL), searched online.':''}</p>`;
-  wireHead();$('#nM').onclick=()=>mealEdit();$('#nR').onclick=recipeSheet;$('#nF').onclick=()=>foodEdit();$('#nI').onclick=importSheet;
+  wireHead();$('#nM').onclick=()=>mealEdit();$('#nR').onclick=()=>recipeSheet();$('#nF').onclick=()=>foodEdit();$('#nI').onclick=importSheet;
   $$('[data-m]').forEach(b=>b.onclick=()=>mealLog(S.meal[b.dataset.m],guessSlot()));$$('[data-f]').forEach(b=>b.onclick=()=>foodEdit(S.food[b.dataset.f]));
 }
 
@@ -276,9 +340,9 @@ const wireSlots=(r,cb)=>{const o=$('[data-slots] .on',r);if(o)o.parentNode.scrol
 function addSheet(m,pick){
   let tab='Recent',slot=m,br=false;
   sheet(pick?'Add an ingredient':'Add food',(M,F)=>{
-    M.innerHTML=`${pick?'':slotChips(slot)}<div style="position:sticky;top:-4px;background:var(--bg);padding:8px 0;z-index:2"><input id="q" type="search" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" placeholder="Search, or type 200g greek yogurt, 10g chia" aria-label="Search foods">${CAN_SCAN?`<button class="link row" id="scan">${ic('bar').replace('<svg','<svg style="width:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round"')} Scan a barcode</button>`:''}</div><div id="res"></div>`;
+    M.innerHTML=`${pick?'':slotChips(slot)}<div style="position:sticky;top:-4px;background:var(--bg);padding:8px 0;z-index:2"><input id="q" type="search" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" placeholder="Search, or type 200g greek yogurt, 10g chia" aria-label="Search foods"><div class="row" style="gap:22px;flex-wrap:wrap">${CAN_SCAN?`<button class="link row" id="scan">${ic('bar').replace('<svg','<svg style="width:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round"')} Barcode</button>`:''}${CAN_OCR&&!pick?`<label class="link row" id="shot" style="cursor:pointer">${ic('cam').replace('<svg','<svg style="width:22px;fill:none;stroke:currentColor;stroke-width:1.8"')} Recipe screenshot<input id="rfq" type="file" accept="image/*" multiple style="position:absolute;opacity:0;width:1px;height:1px;min-height:0;padding:0"></label>`:''}</div></div><div id="res"></div>`;
     wireSlots(M,i=>{slot=i;if(!$('#q',M).value)list('')});const res=$('#res',M),inp=$('#q',M);
-    const open=(f,g,un)=>amountSheet(f,{m:slot,g,un,pick});const sb=$('#scan',M);if(sb)sb.onclick=()=>scanSheet(f=>open(f));
+    const open=(f,g,un)=>amountSheet(f,{m:slot,g,un,pick});const rq=$('#rfq',M);if(rq)rq.onchange=()=>{const fs=[...rq.files];rq.value='';if(fs.length)recipeSheet(slot,fs)};const sb=$('#scan',M);if(sb)sb.onclick=()=>scanSheet(f=>open(f));
     const wire=()=>{$$('[data-f]',res).forEach(b=>b.onclick=()=>{const u=usage()[b.dataset.f];open(food(b.dataset.f),+b.dataset.g||u?.g,b.dataset.g?null:u?.un)});$$('[data-m]',res).forEach(b=>b.onclick=()=>mealLog(S.meal[b.dataset.m],slot));$$('[data-t]',res).forEach(b=>b.onclick=()=>{tab=b.dataset.t;list('')})};
     let bt;const list=(q,now)=>{clearTimeout(bt);
       if(!q.trim()){const u=usage(),R=Object.entries(u).filter(x=>food(x[0])&&!food(x[0]).del),here={};for(const d in S.day)for(const e of live(d))if(e.f&&e.m===slot)here[e.f]=1;
@@ -375,7 +439,7 @@ const qty=s=>{let m=s.match(/^(\d+)\s*[- ]\s*(\d+)\s*[\/⁄]\s*(\d+)/)||null;if(
 // undo the usual misreads of fractions and bullets; tells us when it had to guess
 function tidy(l){let s=l.replace(/[\u2010-\u2015]/g,'-').replace(/\s+/g,' ').trim(),fix=false;
   s=s.replace(/^(?:[^\w½⅓⅔¼¾⅛⅜⅝⅞(]+)/,'').replace(/^(?:[a-zA-Z0©®¢]|[A-Z]{2}|\[\s?\]|\(\s?\))\s+(?=[\d½⅓⅔¼¾⅛])/,'').replace(new RegExp('^[lI|]\\s+(?='+UNITRE+')','i'),'1 ');
-  s=s.replace(/^\[?[A-Za-z]?\]\s*(?=[\d½⅓⅔¼¾⅛])/,'').replace(/(\d)¢/g,'$1g').replace(/^[0oOQ](?=\d|\s*[½⅓⅔¼¾⅛⅜⅝⅞])/,'').replace(/^(\d)(\d)\/(\d)(?!\d)/,(m,x,y,z)=>+y<+z?`${x} ${y}/${z}`:m).replace(/(\d|[½⅓⅔¼¾⅛])\s*[I1l|](b|bs)\b/,'$1 l$2').replace(/(\d\s*)[0O]z\b/g,'$1oz');
+  s=s.replace(/^[eoac¢©®]\s+(?=[A-Z][a-z]{2})/,'').replace(/^\[?[A-Za-z]?\]\s*(?=[\d½⅓⅔¼¾⅛])/,'').replace(/(\d)¢/g,'$1g').replace(/^[0oOQ](?=\d|\s*[½⅓⅔¼¾⅛⅜⅝⅞])/,'').replace(/^(\d)(\d)\/(\d)(?!\d)/,(m,x,y,z)=>+y<+z?`${x} ${y}/${z}`:m).replace(/(\d|[½⅓⅔¼¾⅛])\s*[I1l|](b|bs)\b/,'$1 l$2').replace(/(\d\s*)[0O]z\b/g,'$1oz');
   const u='(?=\\s*'+UNITRE+')',r=(a,b)=>{const n=s.replace(new RegExp(a+u,'i'),b);if(n!==s){fix=true;s=n}};
   r('^(\\d*)\\s?(?:[YV¥]2|%2|1\\/2\\/2)','$1½');r('^(\\d*)\\s?(?:[YV¥%][a4])','$1¼');r('^(\\d*)\\s?(?:[YV¥%][s3])','$1⅓');r('^(\\d*)\\s?%','$1½');s=s.replace(/^[0oO](?=\s*[½⅓⅔¼¾⅛⅜⅝⅞])/,'').replace(/^[0oOQ](\d)(\d)\/(\d)(?!\d)/,'$1 $2/$3');
   return[s,fix]}
@@ -414,28 +478,37 @@ function ingredient(raw){
   else if(u==='can'&&size&&!/drain/i.test(line)){g=n*size;how='exact'}
   else if(u==='can'){const d=(f.por||[]).find(p=>/^can/.test(p[0])&&/drain/.test(p[0]));g=n*(d?d[1]:size?size*.6:((f.por||[]).find(p=>/^can/.test(p[0]))?.[1]||400));how='guess'}
   else if(size){g=n*size;how='exact'}
-  else{const st=/\bsticks?\b/i.test(line)&&/butter/i.test(line)?113:/\bscoops?\b/i.test(line)?30:null,sm=/\bsmall\b/i.test(line)?/^small/:/\blarge\b/i.test(line)?/^large/:/\bslices?\b/i.test(line)?/^slice/:/^medium/,p=(f.por||[]).find(x=>sm.test(x[0]))||(EACH[f.id]?null:(f.por||[]).find(x=>/^(medium|large|fruit|clove|slice|kernel|stalk|whole)/.test(x[0])));
+  else{const st=/\bsticks?\b/i.test(line)&&/butter/i.test(line)?113:/\bscoops?\b/i.test(line)?30:null,sm=/\bsmall\b/i.test(line)?/^small/:/\blarge\b/i.test(line)||f.id==='01123'&&!/\bmedium\b/i.test(line)?/^large/:/\bslices?\b/i.test(line)?/^slice/:/^medium/,p=(f.por||[]).find(x=>sm.test(x[0]))||(EACH[f.id]?null:(f.por||[]).find(x=>/^(medium|large|fruit|clove|slice|kernel|stalk|whole)/.test(x[0])));
     if(st)g=n*st;else if(p)g=n*p[1];else if(EACH[f.id])g=n*EACH[f.id][0];else g=n*unitGuess(f,s)[1];how=(p||EACH[f.id]||st===113)&&!/^(05062|05096|15236)$/.test(f.id)&&!(st&&st!==113)?'count':'guess'}
   if(q&&n>=2&&Number.isInteger(n)&&/^\d+\s*(?:cup|tablespoon|teaspoon)\b/i.test(line))fixed=true; // '2 cup' is usually a misread fraction
   return{raw:line,q:M.q,f,g:+(+g).toFixed(1),how,sure:M.sure,fixed}}
 const HEAD=/^\W*ingredients?\b/i,STOP=/^\W*(?:instructions?|directions?|method|preparation|steps?|how to make|nutrition(?:al)?(?: facts| info.*)?|notes?|equipment|let'?s make)\b\W*(?:\d+\W*)?$/i;
 const NOT=new RegExp(String.raw`^\d+\s*(?:min|mins|minutes?|hrs?|hours?|servings?|cal(?:ories)?|kcal|reviews?|ratings?|comments?|likes?|k\b|m\b|%(?!\d?\s*`+UNITRE+String.raw`)|[°º])|^\d{1,2}:\d\d|^\d+[.)]\s|^(?:step|prep|cook|total|yield|serves|servings|calories|protein|carbs?|carbohydrates?|fat|fiber|sodium)\b(?!\s*(?:of|powder))|^\d+\s*g?\s*(?:protein|carbs?|fat|fiber)\s*$`,'i');
 const VERB=/^(?:\d+\s+)?(?:preheat|mix|stir|bake|add|combine|whisk|place|heat|pour|serve|season|remove|let|bring|cook|drain|spread|fold|sprinkle|transfer|cover|slice|chop|in a|using|once|then|when)\b/i;
+const QS='(?:an? )?(?:pinch|dash)|\\d|[½⅓⅔¼¾⅛⅜⅝⅞]';
+function splitLine(s){const m=s.match(new RegExp('^(.*?\\S)\\s+(?:and|&|\\+|plus)\\s+((?:'+QS+').*)$','i'));if(!m)return[s];let l=tidy(m[1])[0];const q=qty(l);if(q){l=l.slice(q[1]).trim();const u=UW.find(([r])=>r.test(l));if(u)l=l.replace(u[0],'').trim()}
+  return/[a-z]{3}/i.test(l)&&/[a-z]{3}/i.test(m[2].replace(/pinch|dash/i,''))&&!/\($/.test(m[1])?[m[1],...splitLine(m[2])]:[s]}
 function readRecipe(text,title){
   const src=(Array.isArray(text)?text:text.split(/\n/).map(s=>({s}))).map(x=>({...x,s:x.s.trim()})).filter(x=>x.s),L=src.map(x=>x.s),hi=L.findIndex(x=>HEAD.test(x)&&x.length<40),all=L.join('\n');
   const sv=all.match(/(?:serves|servings?|yields?|makes|portions?)\s*[:\-]?\s*(?:about\s*)?(\d{1,2})\b(?!\s*(?:g|oz|ml|cup|min))/i)||all.match(/\b(\d{1,2})\s+(?:servings|portions|people)\b/i),kc=all.match(/(\d{2,4})\s*(?:k?cal(?:ories)?)\b/i)||all.match(/(?:k?cal(?:ories)?)\s*[:\-]?\s*(\d{2,4})\b/i);
-  const seg=[];for(const x of hi>=0?src.slice(hi+1):src){if(STOP.test(x.s)&&x.s.length<45){if(seg.length||hi>=0)break;continue}seg.push(x)}
+  let pool=hi>=0?src.slice(hi+1):src,listy=hi>=0;
+  if(hi<0){const isQ=s=>{const[t]=tidy(s),q=qty(t);return q&&/[a-z]{3}/i.test(t.slice(q[1]))&&!NOT.test(s)&&!NOT.test(t)&&!VERB.test(t.slice(q[1]).trim())},at=src.map((x,i)=>isQ(x.s)?i:-1).filter(i=>i>=0);
+    if(at.length>=3&&at.at(-1)-at[0]<at.length*1.7){const g=at.slice(1).map((i,j)=>src[i].y!=null?(src[i].y-src[at[j]].y)/(i-at[j]):0).sort((p,q)=>p-q),pit=g[g.length>>1];let e=at.at(-1),st=at[0];
+      const near1=(i,j)=>!pit||src[i].pg!==src[j].pg||Math.abs(src[i].y-src[j].y)<pit*1.35,loose=s=>{const t=tidy(s)[0];return t.split(' ').length<=8&&!STOP.test(s)&&!VERB.test(t)&&!NOT.test(t)&&!/[.:]$/.test(t)&&splitLine(t).some(z=>matchFood(z.replace(/^(?:an? )?(?:pinch|dash) of /i,'')).sure>=1)};
+      while(e+1<src.length&&near1(e+1,e)&&loose(src[e+1].s))e++;while(st>0&&near1(st,st-1)&&loose(src[st-1].s))st--;pool=src.slice(st,e+1);listy=true}}
+  const seg=[];for(const x of pool){if(STOP.test(x.s)&&x.s.length<45){if(seg.length||hi>=0)break;continue}seg.push(x)}
   const out=[],skip=[],gaps=[];let last=null;
   const dy=seg.slice(1).map((x,i)=>x.y!=null&&x.pg===seg[i].pg?x.y-seg[i].y:null),so=dy.filter(v=>v>0).sort((p,q)=>p-q),pit=so[so.length>>1];if(so.length>2)dy.forEach((v,i)=>{if(v>pit*1.7&&!/:$/.test(seg[i+1].s)&&!/:$/.test(seg[i].s))gaps.push(seg[i].s)});if(hi>=0&&so.length>2&&src[hi].y!=null&&seg[0].pg===src[hi].pg&&seg[0].y-src[hi].y>pit*2.2)gaps.unshift('the heading');
   for(const{s:l,im,odd}of seg){const ing=s=>{const i=ingredient(s);if(im)i.im=[im];if(odd)i.fixed=true;return i};const[t]=tidy(l),q=qty(t),rest=q?t.slice(q[1]).trim():t;
-    if(!t||t.length<3||/:$/.test(t)&&!q||NOT.test(l)||NOT.test(t)||VERB.test(t)&&!q||q&&VERB.test(rest)){if(t&&t.length>3&&hi>=0&&!NOT.test(t))skip.push(l);last=null;continue}
+    if(!t||t.length<3||/:$/.test(t)&&!q||NOT.test(l)||NOT.test(t)||VERB.test(t)&&!q||q&&VERB.test(rest)){if(t&&t.length>3&&listy&&!NOT.test(t))skip.push(l);last=null;continue}
     const pq=/\b(?:salt (?:and|&) (?:black )?pepper)\b/i.test(t);
     if(pq&&!q){out.push(ing('Salt, to taste'),ing('Black pepper, to taste'));last=null;continue}
     const each=q&&t.match(/^(.*?)\beach\b[,:]?\s+(?:of\s+)?(.+)$/i);if(each&&/,| and | & /.test(each[2])){each[2].split(/,| and | & /i).map(x=>x.trim()).filter(Boolean).forEach(x=>out.push(ing(each[1]+x)));last=null;continue}
+    const parts=splitLine(t);if(parts.length>1){parts.forEach(x=>{last=ing(x);out.push(last)});continue}
     if(q&&/[a-z]{3}/i.test(rest)){last=ing(l);out.push(last);continue}
-    if(hi>=0&&last&&!/^(?:juice|zest|pinch|salt|dash|handful|cooking|fresh|olive|optional)/i.test(t)&&(/^[a-z(]/.test(l)||/[,(]$/.test(last.raw))&&t.split(' ').length<=8){const n=ingredient(last.raw+' '+t);n.fixed=n.fixed||last.fixed;if(im||last.im)n.im=[...(last.im||[]),...(im?[im]:[])];out[out.length-1]=last=n;continue}
-    if(hi>=0&&t.split(' ').length<=6&&/[a-z]{3}/i.test(t)){const n=ing(l);if(n.f&&n.sure){out.push(n);last=n;continue}}
-    if(hi>=0)skip.push(l);last=null}
+    if(listy&&last&&!/^(?:juice|zest|pinch|salt|dash|handful|cooking|fresh|olive|optional)/i.test(t)&&(/^[a-z(]/.test(l)||/[,(]$/.test(last.raw))&&t.split(' ').length<=8){const n=ingredient(last.raw+' '+t);n.fixed=n.fixed||last.fixed;if(im||last.im)n.im=[...(last.im||[]),...(im?[im]:[])];out[out.length-1]=last=n;continue}
+    if(listy&&t.split(' ').length<=6&&/[a-z]{3}/i.test(t)){const n=ing(l);if(n.f&&n.sure){out.push(n);last=n;continue}}
+    if(listy)skip.push(l);last=null}
   return{name:title||'',sv:sv?Math.max(1,+sv[1]):null,kcal:kc?+kc[1]:null,items:out,skip,gaps}}
 
 const CAN_OCR=HOSTED&&typeof Worker==='function'&&typeof WebAssembly==='object';
@@ -466,7 +539,7 @@ async function ocr(files,cb){ocrCb=cb;if(!self.Tesseract)await loadScript('lib/o
   ocrW??=Tesseract.createWorker('eng',1,{workerPath:at('worker.js'),corePath:at('core'),langPath:at('lang'),workerBlobURL:false,cacheMethod:'none',logger:m=>ocrCb(m)}).catch(e=>{ocrW=null;throw e});
   const[w,N]=await Promise.all([ocrW,loadNet()]);const lines=[];let title='',best=0,n=0;
   for(const f of files){const c=await prepImage(f),r=await w.recognize(c,{},{text:true,blocks:true}),ls=(r.data.blocks||[]).flatMap(b=>b.paragraphs.flatMap(p=>p.lines));
-    const x=c.getContext('2d',{willReadFrequently:true});if(!lines.length){const stop=ls.findIndex(l=>HEAD.test(l.text)),top=ls.slice(0,stop<0?8:stop).filter(l=>/[a-z]{3}/i.test(l.text)&&l.confidence>55&&!NOT.test(l.text.trim())&&!/\d{1,2}:\d\d|https?:|\.com|save|share|jump to|print/i.test(l.text)),H=l=>l.bbox.y1-l.bbox.y0;
+    const x=c.getContext('2d',{willReadFrequently:true});if(!lines.length){const hd=ls.findIndex(l=>HEAD.test(l.text)),q1=ls.findIndex(l=>{const t=tidy(l.text)[0],q=qty(t);return q&&/[a-z]{3}/i.test(t.slice(q[1]))&&!NOT.test(l.text.trim())&&!NOT.test(t)&&!/recipe|serv|min\b/i.test(t)}),stop=hd>=0?hd:q1,top=ls.slice(0,stop<0?8:stop).filter(l=>/[a-z]{3}/i.test(l.text)&&l.confidence>55&&(hd>=0||!/^\W*\w?\s*[\d½¼¾⅓⅔]/.test(l.text))&&!NOT.test(l.text.trim())&&!/\d{1,2}:\d\d|https?:|\.com|save|share|jump to|print/i.test(l.text)),H=l=>l.bbox.y1-l.bbox.y0;
       best=Math.max(0,...top.map(H));const big=top.filter(l=>H(l)>best*.78).slice(0,3);title=big.map(l=>l.text.trim()).join(' ').replace(/\s+/g,' ').replace(/^[^\w]+|[^\w)!]+$/g,'').slice(0,80)}
     for(const l of ls){let s=l.text.trim(),odd=false;const bb=l.bbox,h=bb.y1-bb.y0;if(!s||h<8)continue;
       const A=readAmount(N,x,bb,c.width,c.height),[t]=tidy(s),oq=qty(t);
@@ -477,28 +550,31 @@ async function ocr(files,cb){ocrCb=cb;if(!self.Tesseract)await loadScript('lib/o
       lines.push({s,odd,cv:o,y:bb.y0,h,pg:n})}n++;
     c.width=c.height=0}
   return{lines,title}}
+const vague=i=>i.f&&i.sure===1;
 const HOW={exact:['exact weight','raw'],cups:['converted',''],count:['by size',''],guess:['check amount','ck'],none:['no amount given','ck']};
-function recipeSheet(){sheet('Add a recipe',(M,F)=>{M.innerHTML=`${CAN_OCR?`<label class="btn" style="margin-top:6px" id="rb">${ic('cam').replace('<svg','<svg style="width:22px;fill:none;stroke:currentColor;stroke-width:2"')}<span id="rs">Choose screenshots</span><input id="rf" type="file" accept="image/*" multiple style="position:absolute;opacity:0;width:1px;height:1px;min-height:0;padding:0"></label><div class="bar" id="rp" hidden style="margin-top:12px"><i></i></div><p class="dim sm" style="margin-top:10px">Pick more than one if the recipe is long. They are read on this phone and never uploaded. The first time downloads the text reader, about 7 MB.</p><h2 class="sec">Or paste the text</h2>`:'<p class="dim">Copy the ingredient list and paste it here.</p>'}<textarea id="rt" placeholder="1 1/2 cups oats&#10;2 large eggs&#10;250 g Greek yogurt" aria-label="Recipe text" style="margin-top:6px"></textarea><button class="btn alt" id="rg" style="margin-top:10px">Read the text</button>`;
-  const show=r=>{if(!r.items.length)return say('I could not find any ingredients. Try a closer crop of the list.');stack.pop().el.remove();recipeReview(r)};
+const defName=()=>'Recipe, '+new Date().toLocaleDateString('en-US',{month:'short',day:'numeric'});
+function recipeSheet(slot,files){sheet('Add a recipe',(M,F)=>{M.innerHTML=`${CAN_OCR?`<label class="btn" style="margin-top:6px" id="rb">${ic('cam').replace('<svg','<svg style="width:22px;fill:none;stroke:currentColor;stroke-width:2"')}<span id="rs">Choose screenshots</span><input id="rf" type="file" accept="image/*" multiple style="position:absolute;opacity:0;width:1px;height:1px;min-height:0;padding:0"></label><div class="bar" id="rp" hidden style="margin-top:12px"><i></i></div><p class="dim sm" style="margin-top:10px">Pick more than one if the recipe is long. They are read on this phone and never uploaded. The first time downloads the text reader, about 7 MB.</p><h2 class="sec">Or paste the text</h2>`:'<p class="dim">Copy the ingredient list and paste it here.</p>'}<textarea id="rt" placeholder="1 1/2 cups oats&#10;2 large eggs&#10;250 g Greek yogurt" aria-label="Recipe text" style="margin-top:6px"></textarea><button class="btn alt" id="rg" style="margin-top:10px">Read the text</button>`;
+  const show=r=>{if(!r.items.length)return say('I could not find any ingredients. Try a closer crop of the list.');stack.pop().el.remove();recipeReview(r,slot)};
   $('#rg',M).onclick=()=>{const t=$('#rt',M).value;if(!t.trim())return say('Paste the recipe first');show(readRecipe(HEAD.test(t)||/\n.*\bingredients\b/i.test(t)?t:'Ingredients\n'+t,''))};
-  const rf=$('#rf',M);if(rf)rf.onchange=async()=>{const fs=[...rf.files];if(!fs.length)return;const st=$('#rs',M),pb=$('#rp',M);rf.disabled=true;pb.hidden=false;st.textContent='Getting ready…';let n=0,lp=0;
+  const rf=$('#rf',M);if(rf)rf.onchange=async(ev,pre)=>{const fs=pre||[...rf.files];if(!fs.length)return;const st=$('#rs',M),pb=$('#rp',M);rf.disabled=true;pb.hidden=false;st.textContent='Getting ready…';let n=0,lp=0;
     try{const o=await ocr(fs,m=>{if(m.status==='recognizing text'){if(m.progress<lp-.5)n++;lp=m.progress;st.textContent=fs.length>1?`Reading ${Math.min(n+1,fs.length)} of ${fs.length}…`:'Reading…';$('i',pb).style.width=Math.round((n+m.progress)/fs.length*100)+'%'}});if(!M.isConnected)return;o.lines.forEach(l=>l.im=l.cv);const r=readRecipe(o.lines,o.title);r.items.forEach(i=>{if(i.im)i.im=i.im.map(c=>typeof c==='string'?c:c.toDataURL('image/jpeg',.75))});if(r.items.length)return show(r);$('#rt',M).value=o.lines.map(l=>l.s).join('\n');say('No ingredient list found. Here is the text it read.')}
     catch(e){console.warn('ocr',e);say(navigator.onLine===false?'The text reader needs a connection the first time.':'That picture could not be read. Try another, or paste the text.')}
-    if(M.isConnected){rf.disabled=false;rf.value='';pb.hidden=true;st.textContent='Choose screenshots'}}})}
-function recipeReview(r){const w={name:r.name,sv:r.sv||1,items:r.items};let host;host=sheet('Check the recipe',(M,F)=>{const ok=w.items.filter(i=>f1(i)),t=total(ok.map(i=>({f:i.f.id,g:i.g}))).t,ck=w.items.filter(i=>!f1(i)||i.how==='guess'||i.sure<1||i.fixed).length,per=t.kcal/w.sv;
-  M.innerHTML=`<label class="fl">Name<input id="rn" value="${esc(w.name)}" placeholder="Name this recipe"></label><label class="fl" style="margin-top:12px">How many servings it makes<input id="rv" inputmode="decimal" value="${w.sv}"></label>${r.sv?'':'<p class="dim sm" style="margin-top:6px">The recipe did not say, so this is set to 1. Change it if it makes more.</p>'}
+    if(M.isConnected){rf.disabled=false;rf.value='';pb.hidden=true;st.textContent='Choose screenshots'}};if(rf&&files?.length)rf.onchange(null,files)})}
+function recipeReview(r,slot){const w={name:r.name,sv:r.sv||1,items:r.items};let host;host=sheet('Check the recipe',(M,F)=>{const ok=w.items.filter(i=>f1(i)),t=total(ok.map(i=>({f:i.f.id,g:i.g}))).t,ck=w.items.filter(i=>!f1(i)||i.how==='guess'||i.sure<1||i.fixed).length,per=t.kcal/w.sv;
+  M.innerHTML=`<label class="fl">Name<input id="rn" value="${esc(w.name)}" placeholder="${esc(defName())}"></label><label class="fl" style="margin-top:12px">How many servings it makes<input id="rv" inputmode="decimal" value="${w.sv}"></label>${r.sv?'':'<p class="dim sm" style="margin-top:6px">The recipe did not say, so this is set to 1. Change it if it makes more.</p>'}
   <div class="big4">${['kcal','p','c','f'].map(k=>`<div><b>${fmt(t[k]/w.sv,k==='kcal'?'kcal':'')}</b>${k==='kcal'?'kcal':NUT[k][0]+' g'}</div>`).join('')}</div><p class="dim sm">Per serving. The whole recipe is ${fmt(t.kcal,'kcal')} kcal.</p>
   ${r.kcal?`<p class="note ${Math.abs(per-r.kcal)>r.kcal*.2?'bad':''}">The recipe says ${r.kcal} kcal${Math.abs(per-r.kcal)>r.kcal*.2?`, and this comes to ${fmt(per,'kcal')} per serving. Look at the servings and the flagged amounts first.`:`, and this comes to ${fmt(per,'kcal')}. ${Math.abs(per-r.kcal)>r.kcal*.1?'Close, but worth a look at the amounts.':'They agree.'}`}</p>`:''}
   ${ck?`<p class="note">${ck} ingredient${ck>1?'s':''} to check, marked in orange. Tap a food to swap it, or type the grams.</p>`:'<p class="note">Every ingredient matched. Give it a quick look before you save.</p>'}
   ${r.gaps?.length?`<p class="note bad">There may be a line it missed, right after ${r.gaps.slice(0,3).map(g=>g==='the heading'?g:'"'+esc(g)+'"').join(' and ')}. Compare it with your screenshot.</p>`:''}
-  ${w.items.map((i,n)=>{const[h,c]=HOW[i.f?i.how:'none'],warn=!f1(i)||i.how==='guess'||i.sure<1||i.fixed;return`<div style="border-top:1px solid var(--line);padding:8px 0">${i.im?i.im.map(s=>`<img src="${esc(s)}" alt="${esc(i.raw)}" style="display:block;max-width:100%;max-height:34px;border-radius:7px;margin-bottom:3px">`).join('')+`<div class="dim xs">Read as: ${esc(i.raw)}</div>`:`<div class="dim xs">${esc(i.raw)}</div>`}<div class="row"><button class="it" data-w="${n}" style="flex:1;padding:4px 0"><div class="t"><span style="white-space:normal">${i.f?esc(i.f.name):'No match, tap to search'}</span><span class="xs" style="margin-top:3px"><span class="tag ${warn?'ck':c}" style="display:inline-block">${!i.f?'pick a food':i.sure<1?'check food':i.fixed&&i.how!=='none'?'check amount':h}</span> <span class="dim" style="display:inline">${i.f?fmt(i.f.v[0]*i.g/100,'kcal')+' kcal':''}</span></span></div></button><input data-g="${n}" inputmode="decimal" value="${i.g||''}" placeholder="0" style="width:78px;text-align:right" aria-label="Grams"><span class="dim">g</span><button class="ic" data-x="${n}" aria-label="Remove" style="width:36px">${ic('x')}</button></div></div>`}).join('')}
+  ${w.items.map((i,n)=>{const[h,c]=HOW[i.f?i.how:'none'],warn=!f1(i)||i.how==='guess'||i.sure<1||i.fixed;return`<div style="border-top:1px solid var(--line);padding:8px 0">${i.im?i.im.map(s=>`<img src="${esc(s)}" alt="${esc(i.raw)}" style="display:block;max-width:100%;max-height:34px;border-radius:7px;margin-bottom:3px">`).join('')+`<div class="dim xs">Read as: ${esc(i.raw)}</div>`:`<div class="dim xs">${esc(i.raw)}</div>`}<div class="row"><button class="it" data-w="${n}" style="flex:1;padding:4px 0"><div class="t"><span style="white-space:normal">${i.f?esc(i.f.name):'No match, tap to search'}</span><span class="xs" style="margin-top:3px"><span class="tag ${warn?'ck':c}" style="display:inline-block">${!i.f?'pick a food':i.sure<1?'check food':i.fixed&&i.how!=='none'?'check amount':h}</span> <span class="dim" style="display:inline">${i.f?fmt(i.f.v[0]*i.g/100,'kcal')+' kcal':''}${vague(i)?', closest match':''}</span></span></div></button><input data-g="${n}" inputmode="decimal" value="${i.g||''}" placeholder="0" style="width:78px;text-align:right" aria-label="Grams"><span class="dim">g</span><button class="ic" data-x="${n}" aria-label="Remove" style="width:36px">${ic('x')}</button></div></div>`}).join('')}
   <button class="btn alt" id="ra" style="margin-top:12px">Add an ingredient</button>${r.skip.length?`<p class="dim sm" style="margin-top:16px">Lines it left out: ${esc(r.skip.slice(0,8).join(' / '))}</p>`:''}`;
   const keep=()=>{w.name=$('#rn',M).value;w.sv=num($('#rv',M).value)||1};$('#rn',M).oninput=keep;$('#rv',M).onchange=()=>{keep();host.draw()};
   $$('[data-g]',M).forEach(b=>b.onchange=()=>{keep();const i=w.items[+b.dataset.g];i.g=num(b.value)||0;i.how=i.g?'exact':'none';i.fixed=false;host.draw()});
   $$('[data-x]',M).forEach(b=>b.onclick=()=>{keep();w.items.splice(+b.dataset.x,1);host.draw()});
   $$('[data-w]',M).forEach(b=>b.onclick=()=>{keep();pickFood(w.items[+b.dataset.w],host)});
   $('#ra',M).onclick=()=>{keep();addSheet(0,{host,cb:(f,g)=>{w.items.push({raw:'Added by you',q:f.name,f,g:+g.toFixed(1),how:'exact',sure:2});host.draw()}})};
-  F.hidden=false;F.innerHTML='<button class="btn">Save recipe</button>';$('button',F).onclick=()=>{keep();if(!w.name.trim()){$('#rn',M).focus();return say('Give it a name')}const it=w.items.filter(f1);if(!it.length)return say('Add at least one ingredient');const id=uid(),m={id,name:w.name.trim(),items:it.map(i=>({f:i.f.id,g:i.g})),sv:w.sv,u:Date.now()};put('meal:'+id,m);popAll();mealLog(m,guessSlot());say('Recipe saved')}})}
+  F.hidden=false;const pk=slot!=null,save=log=>{keep();const it=w.items.filter(f1);if(!it.length)return say('Add at least one ingredient');const id=uid(),m={id,name:w.name.trim()||defName(),items:it.map(i=>({f:i.f.id,g:i.g})),sv:w.sv,u:Date.now()};put('meal:'+id,m);popAll();if(!pk){mealLog(m,guessSlot());return say('Recipe saved')}if(!log)return say('Recipe saved');const es=it.map(i=>ent(i.f,i.g/w.sv,slot));putE(view.date,es);refresh();say(`Added to ${slots()[slot]}`,'Undo',()=>{putE(view.date,es.map(e=>({...e,del:1})));refresh()})};
+  F.innerHTML=pk?`<button class="btn alt" id="rso" style="width:120px">Save only</button><button class="btn main">Add ${fmt(per,'kcal')} kcal to ${esc(slots()[slot])}</button>`:'<button class="btn main">Save recipe</button>';$('.main',F).onclick=()=>save(1);const so=$('#rso',F);if(so)so.onclick=()=>save(0)})}
 const f1=i=>i.f&&i.g>0;
 function pickFood(i,host){sheet('Pick the food',M=>{M.innerHTML=`<p class="dim sm" style="margin-bottom:8px">${esc(i.raw)}</p><input id="pq" type="search" value="${esc(i.q||'')}" autocomplete="off" autocapitalize="off" aria-label="Search foods"><div id="pr"></div>`;let br=false;
   const use=f=>{const old=i.g,t=ingredientWith(i.raw,f);if(HOSTED)keepFood(f);i.f=f;i.sure=2;if(i.how!=='exact'&&t){i.g=t.g||old;i.how=t.how}popTo({host});host.draw()};
@@ -623,11 +699,12 @@ function settingsSheet(){sheet('Settings',M=>{const inp=(k,u)=>`<input data-p="$
   $$('[data-p]',M).forEach(i=>i.onchange=()=>{const v=num(i.value);if(!v){i.value=pref(i.dataset.p);return}setPref(i.dataset.p,v);render();stack.at(-1).draw()});$$('[data-w]',M).forEach(b=>b.onclick=()=>{const w=+b.dataset.w,a=pref('rest');setPref('rest',a.includes(w)?a.filter(x=>x!==w):[...a,w]);render();b.classList.toggle('on')});
   $$('[data-sl]',M).forEach(i=>i.onchange=()=>{const a=[...slots()];a[+i.dataset.sl]=i.value.trim()||DEF.slots[+i.dataset.sl];setPref('slots',a);render()});const uk=$('#uk',M);if(uk)uk.onchange=async()=>{const v=uk.value.trim();setPref('usdaKey',v);if(!v)return say('Using the shared key');try{await fdc('fage '+Date.now()%97,1);say('Your key works')}catch(e){say(e.code==='key'?'USDA did not accept that key':'Saved. Could not test it right now')}};$('#iw',M).onclick=()=>{setPref('weigh',!pref('weigh'));render();stack.at(-1).draw()};$('#in',M).onclick=()=>{setPref('intro',!pref('intro'));stack.at(-1).draw()};$('#sy',M).onclick=syncSheet})}
 function syncSheet(){const sh=sheet('Saving and backups',async M=>{const nd=Object.keys(S.day).filter(d=>live(d).length).length;
-  const msg=db?state==='ok'?['Everything is saved','On this device and in your private cloud storage.']:state==='off'?['Waiting to sync','Your entries are safe on this device. They upload by themselves when the connection is back.']:['Saving…','This takes a second.']:localOK?['Saved on this device','Two copies are kept on this phone. Save a backup file now and then too.']:['This browser is blocking storage','Entries will be lost when you close the page. Save a backup file before you leave.'];
+  const msg=db||SY.code?state==='ok'?['Everything is saved',db?'On this device and in your private cloud storage.':'On this phone and in your online backup.']:state==='off'?['Waiting to sync','Your entries are safe on this device. They upload by themselves when the connection is back.']:['Saving…','This takes a second.']:localOK?['Saved on this device','Two copies are kept on this phone. Save a backup file now and then too.']:['This browser is blocking storage','Entries will be lost when you close the page. Save a backup file before you leave.'];
   const del=Object.keys(S.day).filter(d=>d>=shift(today(),-30)).flatMap(d=>Object.values(S.day[d].e).filter(e=>e.del).map(e=>[d,e])).sort((a,b)=>b[1].u-a[1].u).slice(0,15);
   M.innerHTML=`<p style="font:600 24px var(--num);margin-top:8px">${msg[0]}</p><p class="dim">${msg[1]}</p><p class="dim sm" style="margin-top:8px">${nd} day${nd===1?'':'s'} logged, ${mine().length} of your own foods, ${meals().length} meals.</p>
-  <button class="btn" id="ex" style="margin-top:18px">Save a backup file</button><label class="btn alt" style="margin-top:10px">Restore from a file<input id="im" type="file" accept=".json,application/json" style="position:absolute;opacity:0;width:1px;height:1px;min-height:0;padding:0"></label><p class="dim sm" style="margin-top:8px">Restoring only adds back what is missing. It never overwrites something newer.</p>
+  ${HOSTED&&crypto?.subtle?syncBox()+'<h2 class="sec">Backup files</h2>':''}<button class="btn ${HOSTED?'alt':''}" id="ex" style="margin-top:${HOSTED?6:18}px">Save a backup file</button><label class="btn alt" style="margin-top:10px">Restore from a file<input id="im" type="file" accept=".json,application/json" style="position:absolute;opacity:0;width:1px;height:1px;min-height:0;padding:0"></label><p class="dim sm" style="margin-top:8px">Restoring only adds back what is missing. It never overwrites something newer.</p>
   <div id="sn"></div>${del.length?`<h2 class="sec">Recently removed</h2>${del.map(([d,e],i)=>`<div class="it"><div class="t"><span>${esc(e.n)}</span><span class="dim xs">${esc(nice(d))}, ${e.x?'quick add':amtText(e)}</span></div><button class="link" data-rs="${i}">Put back</button></div>`).join('')}`:''}`;
+  if(HOSTED)wireSync(M,{draw:()=>sh.draw()});
   $$('[data-rs]',M).forEach(b=>b.onclick=()=>{const[d,e]=del[+b.dataset.rs];putE(d,[{...e,del:undefined}]);b.textContent='Back';b.disabled=true;render()});
   $('#ex',M).onclick=async()=>{if(await saveFile(`orbit-backup-${today()}.json`,JSON.stringify(dump()))){setPref('bk',today());render()}};
   $('#im',M).onchange=async e=>{try{const o=JSON.parse(await e.target.files[0].text());if(o.app!=='orbit')throw 0;const n=absorb(o);refresh();say(n?`Restored ${n} records`:'Nothing was missing')}catch{say('That is not an Orbit backup file')}};
@@ -668,9 +745,9 @@ async function start(h){
   await loadLocal();
   if(h?.tab||!pref('intro')||matchMedia('(prefers-reduced-motion:reduce)').matches)intro.remove();else setTimeout(out,Math.max(0,2300-(Date.now()-t0)));
   for(let i=0;;i++){try{await loadFoods();break}catch(e){console.warn(e);if(i>2){$('#boot').textContent='The food library did not load. Check your connection and reopen the app.';return}await new Promise(r=>setTimeout(r,800*(i+1)))}}
-  booted=true;render();connect();updates();setTimeout(snapshot,4000);
+  booted=true;render();connect();updates();sLoad().then(()=>{if(SY.code)render()}).catch(e=>console.warn('backup',e));setTimeout(snapshot,4000);
 }
 window.claude?.hot?.snapshot?.(()=>({tab:view.tab,draft}));
 window.claude?.hot?.ready?window.claude.hot.ready(start):start(window.claude?.hot?.data??{});
-window.orbit={...(HOSTED?{fromFDC,rankBrands,byBarcode}:{}),readRecipe,ingredient,REC,BY,S,search,parseList,readCrono,total,food,merge,absorb,dump,view,render};
+window.orbit={...(HOSTED?{fromFDC,rankBrands,byBarcode,SY,sd,hsync,readCode,newCode}:{}),readRecipe,ingredient,REC,BY,S,search,parseList,readCrono,total,food,merge,absorb,dump,view,render};
 }
