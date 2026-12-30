@@ -33,7 +33,7 @@ const say=(m,act,fn)=>{const t=$('#toast');clearTimeout(say.t);t.innerHTML=`<spa
 // ---------- store ----------
 // Every record is written to memory, localStorage and IndexedDB at once, then to the cloud.
 // Records merge item by item (newest edit of each item wins) and deletes only mark an item, so no copy can wipe another.
-const HOSTED=!window.claude,VER='1.2',PRE='orbit1:',S={day:{},food:{},meal:{},set:{m:{}}};
+const HOSTED=!window.claude,VER='1.3',PRE='orbit1:',S={day:{},food:{},meal:{},set:{m:{}}};
 const mergeMap=(a={},b={})=>{const o={...a};for(const k in b)if(!o[k]||(b[k].u||0)>(o[k].u||0))o[k]=b[k];return o};
 const merge=(t,a,b)=>!a?b:!b?a:t==='day'?{d:a.d||b.d,e:mergeMap(a.e,b.e),m:mergeMap(a.m,b.m)}:t==='set'?{m:mergeMap(a.m,b.m)}:(b.u||0)>(a.u||0)?b:a;
 const canon=o=>o&&typeof o==='object'?Array.isArray(o)?'['+o.map(canon)+']':'{'+Object.keys(o).sort().map(k=>k+':'+canon(o[k]))+'}':JSON.stringify(o);
@@ -56,7 +56,7 @@ async function loadLocal(){
   if(HOSTED&&idb)for(const t of['day','food','meal'])for(const i in S[t]){const k=t+':'+i;if(!same(all[k],mem(k)))idbPut('kv',k,clone(mem(k)));if(!small(k)&&all[k])try{localStorage.removeItem(PRE+k)}catch{}}
   try{navigator.storage?.persist?.().catch(()=>{})}catch{}
 }
-const dump=()=>({app:'orbit',v:1,at:new Date().toISOString(),day:S.day,food:S.food,meal:S.meal,set:S.set});
+const dump=()=>{const{usdaKey,...m}=S.set.m;return{app:'orbit',v:1,at:new Date().toISOString(),day:S.day,food:S.food,meal:S.meal,set:{m}}};
 const absorb=o=>{let n=0;for(const t of['day','food','meal'])for(const i in o[t]||{}){const k=t+':'+i,m=merge(t,mem(k),o[t][i]);if(!same(m,mem(k))){put(k,m);n++}}if(o.set)put('set',merge('set',S.set,o.set));return n};
 const snapshot=()=>{if(Object.keys(S.day).length)idbPut('snap',today(),clone(dump()));idbAll('snap').then(a=>{const ks=Object.keys(a).sort();ks.slice(0,-30).forEach(k=>{try{idb.transaction('snap','readwrite').objectStore('snap').delete(k)}catch{}})})};
 // cloud
@@ -105,7 +105,7 @@ async function loadFoods(){
   BASE=(await r.json()).map(a=>({id:a[0],name:a[1],g:a[2],v:a[3],por:a[4],ox:a[5],syn:a[6],s:a[7]}));
   BASE.forEach(f=>BY[f.id]=f);idx=BASE.map(mkIdx);
 }
-const food=id=>S.food[id]||BY[id];
+const food=id=>S.food[id]||BY[id]||(HOSTED?TMP[id]:undefined);
 const mine=()=>Object.values(S.food).filter(f=>!f.del);
 const live=d=>Object.values(S.day[d]?.e||{}).filter(e=>!e.del);
 const usage=()=>{const o={};for(const d in S.day)for(const e of live(d))if(e.f){const x=o[e.f]||(o[e.f]={n:0,u:0,g:0});x.n++;if(d+(e.u||0)>x.key||!x.key){x.key=d+(e.u||0);x.g=e.g;x.un=e.un;x.d=d}}return o};
@@ -259,7 +259,7 @@ function vFoods(){
   $('#app').innerHTML=head('Foods')+`<button class="btn" id="nM" style="margin-top:8px">${ic('plus').replace('<svg','<svg style="width:20px;fill:none;stroke:currentColor;stroke-width:2.4"')} New meal or recipe</button><button class="btn alt" id="nR" style="margin-top:10px">${ic('cam').replace('<svg','<svg style="width:22px;fill:none;stroke:currentColor;stroke-width:1.8"')} ${CAN_OCR?'Recipe from a screenshot':'Recipe from text'}</button><div class="two" style="margin-top:10px"><button class="btn alt" id="nF">New food</button><button class="btn alt" id="nI">Import history</button></div>
   <h2 class="sec">My meals</h2>${M.length?M.map(x=>{const t=mealTot(x);return`<button class="it" data-m="${esc(x.id)}"><div class="t"><span>${esc(x.name)}</span><span class="dim xs">${mealSub(x)}</span></div><div class="n">${fmt(mealKc(x),'kcal')}</div></button>`}).join(''):'<p class="dim" style="padding:8px 0">Save anything you eat a lot, like your yogurt bowl, and log it in one tap. You can also save a meal straight from the Today page.</p>'}
   <h2 class="sec">My foods</h2>${F.length?F.map(f=>foodRow(f)).join(''):'<p class="dim" style="padding:8px 0">Foods you add from a label show up here.</p>'}
-  <p class="dim xs" style="margin-top:22px">Library: ${BASE.length.toLocaleString('en-US')} foods from USDA Standard Reference and Foundation Foods (April 2025).</p>`;
+  <p class="dim xs" style="margin-top:22px">Library: ${BASE.length.toLocaleString('en-US')} foods from USDA Standard Reference and Foundation Foods (April 2025).${HOSTED?' Name brands: USDA Global Branded Food Products Database and Open Food Facts (ODbL), searched online.':''}</p>`;
   wireHead();$('#nM').onclick=()=>mealEdit();$('#nR').onclick=recipeSheet;$('#nF').onclick=()=>foodEdit();$('#nI').onclick=importSheet;
   $$('[data-m]').forEach(b=>b.onclick=()=>mealLog(S.meal[b.dataset.m],guessSlot()));$$('[data-f]').forEach(b=>b.onclick=()=>foodEdit(S.food[b.dataset.f]));
 }
@@ -274,13 +274,13 @@ const slotChips=(m)=>`<div class="chips" data-slots>${slots().map((s,i)=>`<butto
 const wireSlots=(r,cb)=>{const o=$('[data-slots] .on',r);if(o)o.parentNode.scrollLeft=o.offsetLeft-60;$$('[data-s]',r).forEach(b=>b.onclick=()=>{$$('[data-s]',r).forEach(x=>x.classList.toggle('on',x===b));cb(+b.dataset.s)})};
 
 function addSheet(m,pick){
-  let tab='Recent',slot=m;
+  let tab='Recent',slot=m,br=false;
   sheet(pick?'Add an ingredient':'Add food',(M,F)=>{
     M.innerHTML=`${pick?'':slotChips(slot)}<div style="position:sticky;top:-4px;background:var(--bg);padding:8px 0;z-index:2"><input id="q" type="search" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" placeholder="Search, or type 200g greek yogurt, 10g chia" aria-label="Search foods">${CAN_SCAN?`<button class="link row" id="scan">${ic('bar').replace('<svg','<svg style="width:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round"')} Scan a barcode</button>`:''}</div><div id="res"></div>`;
     wireSlots(M,i=>{slot=i;if(!$('#q',M).value)list('')});const res=$('#res',M),inp=$('#q',M);
     const open=(f,g,un)=>amountSheet(f,{m:slot,g,un,pick});const sb=$('#scan',M);if(sb)sb.onclick=()=>scanSheet(f=>open(f));
     const wire=()=>{$$('[data-f]',res).forEach(b=>b.onclick=()=>{const u=usage()[b.dataset.f];open(food(b.dataset.f),+b.dataset.g||u?.g,b.dataset.g?null:u?.un)});$$('[data-m]',res).forEach(b=>b.onclick=()=>mealLog(S.meal[b.dataset.m],slot));$$('[data-t]',res).forEach(b=>b.onclick=()=>{tab=b.dataset.t;list('')})};
-    const list=q=>{
+    let bt;const list=(q,now)=>{clearTimeout(bt);
       if(!q.trim()){const u=usage(),R=Object.entries(u).filter(x=>food(x[0])&&!food(x[0]).del),here={};for(const d in S.day)for(const e of live(d))if(e.f&&e.m===slot)here[e.f]=1;
         const rec=[...R].sort((a,b)=>(here[b[0]]||0)-(here[a[0]]||0)||(b[1].key>a[1].key?1:-1)).slice(0,40),fr=[...R].sort((a,b)=>b[1].n-a[1].n).slice(0,40);
         const tabs=pick?['Recent','Frequent','My foods']:['Recent','Frequent','Meals','My foods'];
@@ -293,10 +293,12 @@ function addSheet(m,pick){
         const a=$('#all',res);if(a)a.onclick=()=>{const es=ok.map(x=>ent(x.f,x.G,slot,x.un));putE(view.date,es);popAll();say(es.length+' foods added','Undo',()=>{putE(view.date,es.map(e=>({...e,del:1})));refresh()})};
         $$('[data-i]',res).forEach(b=>b.onclick=()=>{const x=L[+b.dataset.i];swap(x,()=>{inp.dispatchEvent(new Event('noop'));draw2(L)})});
         const draw2=()=>{$$('[data-i]',res).forEach(b=>{const x=L[+b.dataset.i];$('span',b).textContent=x.f.name;$('.n',b).textContent=fmt(x.f.v[0]*x.G/100,'kcal')});if(a)a.textContent=`Add ${ok.length} foods, ${fmt(ok.reduce((s,x)=>s+x.f.v[0]*x.G/100,0),'kcal')} kcal`};return}
-      const p=P[0]||{q},R=search(p.q),ms=pick?[]:meals().filter(x=>words(p.q).every(w=>x.name.toLowerCase().includes(w)));
-      res.innerHTML=ms.map(x=>`<button class="it" data-m="${esc(x.id)}"><div class="t"><span>${esc(x.name)}</span><span class="dim xs">My meal, ${mealSub(x)}</span></div><div class="n">${fmt(mealKc(x),'kcal')}</div></button>`).join('')+R.map(f=>{const g=p.g??(p.c?p.c*unitGuess(f,p.q)[1]:0);return foodRow(f,g?`${fmt(g)} g is ${fmt(f.v[0]*g/100,'kcal')} kcal`:'').replace('data-f=',`data-g="${g||''}" data-f=`)}).join('')+(R.length?'':`<p class="empty">No match for "${esc(p.q)}". Try a simpler word, or add it from its label.</p>`)+`<button class="btn alt" id="nf" style="margin-top:14px">Create a new food</button>`;
-      wire();$('#nf',res).onclick=()=>foodEdit(null,f=>open(f),p.q)};
-    let tm;inp.oninput=()=>{clearTimeout(tm);tm=setTimeout(()=>list(inp.value),90)};inp.onkeydown=e=>{if(e.key==='Enter')inp.blur()};list('');if(!matchMedia('(pointer:coarse)').matches)inp.focus();
+      const p=P[0]||{q},sw=HOSTED?`<div class="type" style="display:grid;margin:2px 0 6px"><button data-br="" class="${br?'':'on'}">Whole foods</button><button data-br="1" class="${br?'on':''}">Name brands</button></div>`:'',wsw=()=>$$('[data-br]',res).forEach(b=>b.onclick=()=>{br=!!b.dataset.br;list(inp.value,1)});
+      if(br){res.innerHTML=sw+'<div id="bv"></div>';wsw();const bv=$('#bv',res),go=()=>brandView(bv,p.q,f=>open(f,p.g));if(now)go();else{bv.innerHTML=`<button class="btn" id="bg">Search brands for "${esc(p.q)}"</button>`;$('#bg',bv).onclick=go;if(pref('usdaKey')&&p.q.length>2){clearTimeout(bt);bt=setTimeout(()=>{if(bv.isConnected&&inp.value===q)go()},650)}}return}
+      const R=search(p.q),ms=pick?[]:meals().filter(x=>words(p.q).every(w=>x.name.toLowerCase().includes(w)));
+      res.innerHTML=sw+ms.map(x=>`<button class="it" data-m="${esc(x.id)}"><div class="t"><span>${esc(x.name)}</span><span class="dim xs">My meal, ${mealSub(x)}</span></div><div class="n">${fmt(mealKc(x),'kcal')}</div></button>`).join('')+R.map(f=>{const g=p.g??(p.c?p.c*unitGuess(f,p.q)[1]:0);return foodRow(f,g?`${fmt(g)} g is ${fmt(f.v[0]*g/100,'kcal')} kcal`:'').replace('data-f=',`data-g="${g||''}" data-f=`)}).join('')+(R.length?'':`<p class="empty">No match for "${esc(p.q)}". Try a simpler word, or add it from its label.</p>`)+`<button class="btn alt" id="nf" style="margin-top:14px">Create a new food</button>`;
+      wire();wsw();$('#nf',res).onclick=()=>foodEdit(null,f=>open(f),p.q)};
+    let tm;inp.oninput=()=>{clearTimeout(tm);tm=setTimeout(()=>list(inp.value),90)};inp.onkeydown=e=>{if(e.key==='Enter'){inp.blur();if(br&&inp.value.trim()){clearTimeout(tm);list(inp.value,1)}}};list('');if(!matchMedia('(pointer:coarse)').matches)inp.focus();
   });
 }
 function swap(x,cb){sheet('Swap match',M=>{M.innerHTML=`<p class="dim sm" style="margin-bottom:6px">For "${esc(x.q)}"</p>`+search(x.q,25).map(f=>foodRow(f)).join('');$$('[data-f]',M).forEach(b=>b.onclick=()=>{x.f=food(b.dataset.f);if(x.un){const u=unitGuess(x.f,x.q);x.G=(x.c??1)*u[1];x.un=u[0]}stack.pop().el.remove();cb()})})}
@@ -308,7 +310,7 @@ function amountSheet(f,o={}){
   if(!g)g=f.noG?f.por[0][1]:100;if(f.noG&&!un)un=f.por[0][0];if(!e&&!o.g&&f.src&&f.por?.length)un=f.por[0][0];
   let U=units.find(x=>x[0]===(un||'g'))||units[0],q=+(g/U[1]).toFixed(2);
   sheet(e?'Edit amount':'How much?',(M,F,el)=>{
-    M.innerHTML=`<h3 style="font:600 22px/1.25 var(--num);margin-top:4px">${esc(f.name)}</h3><p class="dim sm" style="margin-top:4px">${CK.test(f.name)?'<span class="tag ck">cooked weight</span> ':RAW.test(f.name)?'<span class="tag raw">raw weight</span> ':''}${esc(f.brand?f.brand+', ':'')}${esc(srcName(f))}</p>
+    M.innerHTML=`<h3 style="font:600 22px/1.25 var(--num);margin-top:4px">${esc(f.name)}</h3><p class="dim sm" style="margin-top:4px">${CK.test(f.name)?'<span class="tag ck">cooked weight</span> ':RAW.test(f.name)?'<span class="tag raw">raw weight</span> ':''}${esc(f.brand?f.brand+', ':'')}${esc(srcName(f))}</p>${f.chk?`<p class="note">${esc(f.chk)}</p>`:''}
     <div class="amt"><input id="am" inputmode="decimal" aria-label="Amount" value="${q}"><span id="ul"></span></div><div class="chips" id="us">${units.map((u,i)=>`<button class="chip" data-u="${i}">${esc(u[0])}${i>1||f.noG?f.noG?'':` (${fmt(u[1])} g)`:''}</button>`).join('')}</div>
     <div class="big4" id="b4"></div>${o.pick?'':slotChips(slot)}<h2 class="sec">Everything in it</h2><div id="full"></div>`;
     const inp=$('#am',M),G=()=>(num(inp.value)||0)*U[1];
@@ -319,10 +321,10 @@ function amountSheet(f,o={}){
     F.hidden=false;F.innerHTML=`${e?'<button class="btn bad" id="rm" style="width:120px">Remove</button>':''}<button class="btn main"></button>`;
     $$('[data-u]',M).forEach(b=>b.onclick=()=>{const old=G();U=units[+b.dataset.u];inp.value=U[1]===1||U[0]==='oz'?+(old/U[1]).toFixed(U[1]===1?0:1):1;upd()});
     inp.oninput=upd;inp.onfocus=()=>setTimeout(()=>inp.select(),30);inp.onkeydown=k=>{if(k.key==='Enter')$('.btn.main',F).click()};wireSlots(M,i=>slot=i);
-    $('.btn.main',F).onclick=()=>{const v=G();if(!(v>0))return;const u2=U[0]==='g'||U[0]==='oz'?undefined:U[0];if(o.pick){popTo(o.pick);return o.pick.cb(f,v,u2)}
+    $('.btn.main',F).onclick=()=>{const v=G();if(!(v>0))return;const u2=U[0]==='g'||U[0]==='oz'?undefined:U[0];if(HOSTED)keepFood(f);if(o.pick){popTo(o.pick);return o.pick.cb(f,v,u2)}
       if(e){putE(view.date,[{...e,g:+v.toFixed(2),un:u2,m:slot,k:Math.round((f.v[0]||0)*v/100)}]);pop();return}
       const n=ent(f,v,slot,u2);putE(view.date,[n]);popAll();say(`Added to ${slots()[slot]}`,'Undo',()=>{putE(view.date,[{...n,del:1}]);refresh()})};
-    const rm=$('#rm',F);if(rm)rm.onclick=()=>{popAll();delE(view.date,[e])};upd();if(f.src){const b=document.createElement('button');b.className='link';b.textContent='Edit this food';b.onclick=()=>foodEdit(S.food[f.id],nf=>{f=nf;stack.at(-1).draw()});M.append(b)}
+    const rm=$('#rm',F);if(rm)rm.onclick=()=>{popAll();delE(view.date,[e])};upd();if(f.src){const b=document.createElement('button');b.className='link';b.textContent='Edit this food';b.onclick=()=>{if(HOSTED)keepFood(f);foodEdit(S.food[f.id],nf=>{f=nf;stack.at(-1).draw()})};M.append(b)}
   });
 }
 const popTo=p=>{while(stack.length&&stack.at(-1)!==p.host)stack.pop().el.remove()};
@@ -498,8 +500,9 @@ function recipeReview(r){const w={name:r.name,sv:r.sv||1,items:r.items};let host
   $('#ra',M).onclick=()=>{keep();addSheet(0,{host,cb:(f,g)=>{w.items.push({raw:'Added by you',q:f.name,f,g:+g.toFixed(1),how:'exact',sure:2});host.draw()}})};
   F.hidden=false;F.innerHTML='<button class="btn">Save recipe</button>';$('button',F).onclick=()=>{keep();if(!w.name.trim()){$('#rn',M).focus();return say('Give it a name')}const it=w.items.filter(f1);if(!it.length)return say('Add at least one ingredient');const id=uid(),m={id,name:w.name.trim(),items:it.map(i=>({f:i.f.id,g:i.g})),sv:w.sv,u:Date.now()};put('meal:'+id,m);popAll();mealLog(m,guessSlot());say('Recipe saved')}})}
 const f1=i=>i.f&&i.g>0;
-function pickFood(i,host){sheet('Pick the food',M=>{M.innerHTML=`<p class="dim sm" style="margin-bottom:8px">${esc(i.raw)}</p><input id="pq" type="search" value="${esc(i.q||'')}" autocomplete="off" autocapitalize="off" aria-label="Search foods"><div id="pr"></div>`;
-  const list=()=>{$('#pr',M).innerHTML=search($('#pq',M).value,30).map(f=>foodRow(f)).join('')||'<p class="empty">No match. Try a simpler word.</p>';$$('[data-f]',M).forEach(b=>b.onclick=()=>{const f=food(b.dataset.f),was=REC.length,old=i.g;const t=ingredientWith(i.raw,f);i.f=f;i.sure=2;if(i.how!=='exact'&&t){i.g=t.g||old;i.how=t.how}popTo({host});host.draw()})};$('#pq',M).oninput=list;list()})}
+function pickFood(i,host){sheet('Pick the food',M=>{M.innerHTML=`<p class="dim sm" style="margin-bottom:8px">${esc(i.raw)}</p><input id="pq" type="search" value="${esc(i.q||'')}" autocomplete="off" autocapitalize="off" aria-label="Search foods"><div id="pr"></div>`;let br=false;
+  const use=f=>{const old=i.g,t=ingredientWith(i.raw,f);if(HOSTED)keepFood(f);i.f=f;i.sure=2;if(i.how!=='exact'&&t){i.g=t.g||old;i.how=t.how}popTo({host});host.draw()};
+  const list=()=>{const q=$('#pq',M).value,bx=$('#pr',M);if(br){bx.innerHTML='<div id="bv"></div>';return brandView($('#bv',bx),q,use)}bx.innerHTML=(HOSTED&&q.trim()?'<button class="btn alt" id="tb" style="margin:8px 0">Search name brands</button>':'')+(search(q,30).map(f=>foodRow(f)).join('')||'<p class="empty">No match. Try a simpler word.</p>');const tb=$('#tb',bx);if(tb)tb.onclick=()=>{br=true;list()};$$('[data-f]',M).forEach(b=>b.onclick=()=>use(food(b.dataset.f)))};$('#pq',M).oninput=()=>{br=false;list()};list()})}
 function ingredientWith(raw,f){const[s]=tidy(raw),q=qty(s);if(!q)return null;const r=s.slice(q[1]).trim(),k=UW.find(([x])=>x.test(r));if(k&&VOL[k[1]]){const[g,ok]=volume(f,q[0],k[1],s);return{g:+g.toFixed(1),how:ok?'cups':'guess'}}if(k&&WT[k[1]])return{g:+(q[0]*WT[k[1]]).toFixed(1),how:'exact'};return{g:+(q[0]*(EACH[f.id]?.[0]||unitGuess(f,s)[1])).toFixed(1),how:'guess'}}
 
 // ----- custom foods -----
@@ -519,7 +522,7 @@ function foodEdit(f,cb,name,pre){
     M.oninput=()=>{read();chk()};chk();$('#mo',M).onclick=()=>{read();more=!more;stack.at(-1).draw()};
     const df=$('#df',M);if(df)df.onclick=()=>{put('food:'+f.id,{...f,del:1,u:Date.now()});popAll();say('Food deleted. Days you logged it stay the same.','Undo',()=>{put('food:'+f.id,{...f,del:undefined,u:Date.now()});refresh()})};
     F.hidden=false;F.innerHTML='<button class="btn">Save food</button>';$('button',F).onclick=()=>{read();if(!w.name.trim())return say('Give it a name');if(!w.sg)return say('Enter the serving weight in grams');if(w.n.kcal==null)return say('Enter the calories');const id=f?.id||'U'+uid(),r=100/w.sg,v=f?[...f.v]:KEYS.map(()=>null);for(const k of[...FMAIN,...FMORE])if(k!=='ox')v[IX[k]]=w.n[k]==null?null:+(w.n[k]*r).toPrecision(6);
-      const nf={id,name:w.name.trim(),brand:w.brand.trim(),v,por:[[w.sl,w.sg],...(f?.por||[]).slice(1)],ox:w.n.ox==null?null:+(w.n.ox*r).toFixed(2),src:f?.src||pre?.src||'Your label entry',...((f?.bc||pre?.bc)?{bc:f?.bc||pre.bc}:{}),u:Date.now(),...(f?.noG?{noG:1}:{})};put('food:'+id,nf);if(!pre)draft=null;stack.pop().el.remove();refresh();cb?cb(nf):0;say('Food saved')};
+      const nf={id,name:w.name.trim(),brand:w.brand.trim(),v,por:[[w.sl,w.sg],...(f?.por||[]).slice(1)],ox:w.n.ox==null?null:+(w.n.ox*r).toFixed(2),src:f?.src?(f.chk||/^Maker/.test(f.src)?f.src.replace(/,?\s*checked by you$/,'')+', checked by you':f.src):pre?.src||'Your label entry',...((f?.bc||pre?.bc)?{bc:f?.bc||pre.bc}:{}),u:Date.now(),...(f?.noG?{noG:1}:{})};put('food:'+id,nf);if(!pre)draft=null;stack.pop().el.remove();refresh();cb?cb(nf):0;say('Food saved')};
     AI.then(s=>{if(!s||f||!M.isConnected)return;$('#scanBox',M).hidden=false;$('#ph',M).onchange=async e=>{const file=e.target.files[0];if(!file)return;read();$('#scT',M).textContent='Reading the label…';
       try{const r=await s.json(`The image is a photo of a food package's nutrition label. Read it exactly. Reply with only one JSON object: {"name":string,"brand":string,"serving_name":string,"serving_g":number|null,"n":{...}}. Use the values for ONE serving. "n" may hold these keys, each a number in the given unit, and only when the label prints it: ${[...FMAIN,...FMORE].filter(k=>k!=='ox').map(k=>k+' = '+NUT[k][0]+' in '+NUT[k][1]).join('; ')}. If the label prints only a % Daily Value for a nutrient, convert it with the current US FDA Daily Values. Never guess a value that is not printed: leave the key out. For liquids sold by mL use mL as grams. If it is not a nutrition label reply {"error":"not a label"}.`,{images:file,cache:false});
         if(r.error||!r.n)throw{code:'nolabel'};w.name=String(r.name||w.name);w.brand=String(r.brand||'');w.sl=String(r.serving_name||'serving').slice(0,40);w.sg=num(r.serving_g)||w.sg;w.n={};for(const k of[...FMAIN,...FMORE])if(typeof r.n[k]==='number'&&r.n[k]>=0)w.n[k]=r.n[k];draft=w;stack.at(-1).draw();say('Filled in. Check it against the label.')}
@@ -539,9 +542,61 @@ function fromOFF(p,code){const nt=p.nutriments||{},sq=num(p.serving_quantity),sg
   return{name:String(p.product_name||'').slice(0,90),brand:String(p.brands||'').split(',')[0].slice(0,50),sl:sg===100&&!sq?'100 g':(String(p.serving_size||'').replace(/\s*\([\d.,]+\s*(g|ml)\)\s*$/i,'').replace(/^1\s+(?=[a-z])/i,'').trim()||'serving').slice(0,40),sg,n,bc:code,src:'Open Food Facts, checked by you',note:'Found in Open Food Facts, which is filled in by volunteers. Check these numbers against the label before you save.'}}
 async function lookup(raw,cb){const code=normCode(raw),have=mine().find(f=>f.bc===code);if(have)return cb(have);
   const blank=note=>foodEdit(null,cb,'',{bc:code,src:'Your label entry',note});
+  try{const f=await byBarcode(code);if(f){TMP[f.id]=f;return cb(f)}}catch(e){console.warn('usda',e?.code)}
   try{const c=new AbortController(),t=setTimeout(()=>c.abort(),12000);const r=await fetch(`https://world.openfoodfacts.org/api/v2/product/${code}.json?fields=product_name,brands,serving_size,serving_quantity,nutriments`,{signal:c.signal});clearTimeout(t);const j=r.ok||r.status===404?await r.json():null;
-    if(!j)throw 0;if(!j.product||j.status===0)return blank('That barcode is not in the free database yet. Fill it in once from the label and the next scan will know it.');foodEdit(null,cb,'',fromOFF(j.product,code))}
+    if(!j)throw 0;if(!j.product||j.status===0)return blank('That barcode is not in either brand database yet. Fill it in once from the label and the next scan will know it.');foodEdit(null,cb,'',fromOFF(j.product,code))}
   catch{blank('The barcode database could not be reached. You can fill this in from the label, and the next scan will know it.')}}
+// ----- name brands (hosted version only) -----
+// USDA FoodData Central branded foods: label data sent in by the makers, public domain, about half a million products.
+// Works with the shared demo key at a low limit. A personal key is typed in Settings and never kept in this code.
+const FDC='https://api.nal.usda.gov/fdc/v1/foods/search',TMP={},BCACHE=new Map();
+const FNUM={203:'p',204:'f',205:'c',291:'fib',269:'sug',255:'water',606:'sat',645:'mono',646:'poly',605:'trans',601:'chol',404:'b1',405:'b2',406:'b3',410:'b5',415:'b6',435:'fol',418:'b12',401:'vc',328:'vd',323:'ve',430:'vk',421:'cho',301:'ca',312:'cu',303:'fe',304:'mg',315:'mn',305:'ph',306:'k',317:'se',307:'na',309:'zn',262:'caf',221:'alc',851:'ala',629:'epa',621:'dha'};
+const plain=s=>words(String(s||'').replace(/['’`]/g,'')).map(stem);
+const nozero=s=>String(s||'').replace(/\D/g,'').replace(/^0+/,'');
+const nameCase=s=>{s=String(s||'').replace(/\s+/g,' ').trim();return s===s.toUpperCase()?s.toLowerCase().replace(/(^|[\s(\-\/&])([a-z])/g,(m,a,b)=>a+b.toUpperCase()).replace(/\b(Bbq|Usda|Gmo)\b/g,m=>m.toUpperCase()).replace(/\b(And|Of|With|In|The|For|A)\b(?!^)/g,(m,a,i)=>i?m.toLowerCase():m):s};
+function cleanName(desc,brand){let d=String(desc||'').replace(/\s+/g,' ').trim(),b=String(brand||'').trim();if(b&&d.toLowerCase().startsWith(b.toLowerCase()))d=d.slice(b.length).replace(/^[\s,.:'’s-]*(?=[A-Za-z0-9])/,m=>/[,:-]/.test(m)||/\s/.test(m)?'':m)||d;
+  const parts=d.split(/,\s*/),last=parts.at(-1);if(parts.length>1&&last.length>2&&parts.slice(0,-1).join(', ').toLowerCase().includes(last.toLowerCase()))parts.pop();return nameCase(parts.join(', ')).slice(0,110)||nameCase(desc)}
+function fromFDC(x){const v=KEYS.map(()=>null),br=x.brandName||x.brandOwner||'';let en=null,ea=null;
+  for(const n of x.foodNutrients||[]){const c=String(n.nutrientNumber),u=String(n.unitName||'').toUpperCase(),q=Number(n.value);if(!isFinite(q)||q<0)continue;
+    if(c==='208'&&u==='KCAL')en=q;else if((c==='957'||c==='958')&&u==='KCAL')ea=q;
+    else if(c==='324'&&u==='IU'){if(v[IX.vd]==null)v[IX.vd]=q/40}
+    else if(c==='318'&&u==='IU'){if(v[IX.va]==null&&(q===0||/liver|beef|bison|meat|egg|fish|salmon|milk|cheese|yogurt|butter/i.test(x.description+' '+(x.foodCategory||''))))v[IX.va]=+(q*.3).toFixed(1)}
+    else if(c==='320')v[IX.va]=q;
+    else if(FNUM[c]){if(c==='404'&&Number.isInteger(q))continue; // the source rounds B1 to whole mg, so a 0 or 1 here is not a real reading
+      v[IX[FNUM[c]]]=q}}
+  v[0]=en??ea;if(v[0]==null||v[1]==null||v[2]==null||v[3]==null)return null;
+  const u=String(x.servingSizeUnit||'').toLowerCase(),sz=Number(x.servingSize),ok=sz>0&&sz<3000&&/^(g|grm|gram|grams|ml|mlt)$/.test(u);
+  let hh=String(x.householdServingFullText||'').toLowerCase().replace(/\bonz\b/g,'oz').replace(/\boza\b/g,'fl oz').replace(/\bgrm\b/g,'g').replace(/\bmlt\b/g,'ml').replace(/\s*\([\d.,]+\s*(?:g|ml)\)$/,'').replace(/^1\s+(?=[a-z])/,'').trim().slice(0,40);
+  if(!hh||/^[\d.]+\s*(g|ml)$/.test(hh))hh='serving';const por=ok?[[hh,+sz.toFixed(1)]]:[];
+  const when=x.modifiedDate||x.publishedDate||'',a=v[1]*4+v[2]*4+v[3]*9+(v[IX.alc]||0)*7,low=v[1]*4+Math.max(0,v[2]-(v[IX.fib]||0))*4+v[3]*9,mis=v[0]>a*1.2+25||v[0]<low*.8-25,heavy=v[1]+v[2]+v[3]>104,old=when&&when<shift(today(),-1096);
+  return{id:'B'+nozero(x.gtinUpc||x.fdcId),name:cleanName(x.description,br),brand:nameCase(br).slice(0,50),v,por,ox:null,bc:x.gtinUpc?normCode(nozero(x.gtinUpc).padStart(12,'0')):undefined,src:'Maker label data, USDA'+(when?', '+dt(when.slice(0,10)).toLocaleDateString('en-US',{month:'short',year:'numeric'}):''),
+    chk:mis||heavy?'The calories and macros in this listing do not add up. Check them against the package.':old?'This label is from '+when.slice(0,4)+'. Recipes change, so compare it with your package once.':undefined,n:v.filter(q=>q!=null).length,when}}
+const usdaKey=()=>pref('usdaKey')||'DEMO_KEY';
+async function fdc(q,size){const k=q+'|'+size;if(BCACHE.has(k))return BCACHE.get(k);const c=new AbortController(),t=setTimeout(()=>c.abort(),12000);
+  try{const r=await fetch(`${FDC}?api_key=${encodeURIComponent(usdaKey())}&dataType=Branded&pageSize=${size}&query=${encodeURIComponent(q)}`,{signal:c.signal});if(r.status===429)throw{code:'limit'};if(r.status===403||r.status===401)throw{code:'key'};if(!r.ok)throw{code:'down'};const j=await r.json();BCACHE.set(k,j.foods||[]);if(BCACHE.size>60)BCACHE.delete(BCACHE.keys().next().value);return j.foods||[]}
+  catch(e){throw e?.code&&typeof e.code==='string'?e:{code:'down'}}finally{clearTimeout(t)}}
+function rankBrands(list,q){const T=plain(q).filter(w=>!/^(of|the|and|with|a|in)$/.test(w)),seen=new Map();
+  list.forEach((f,i)=>{if(!f)return;const W=plain(f.brand+' '+f.name),B=plain(f.brand),hit=T.filter(t=>W.some(w=>w===t||t.length>2&&w.startsWith(t)||near(t,w))).length;if(hit<Math.ceil(T.length*.6))return;
+    const s=hit/T.length*20-i*.18+Math.min(f.n,20)*.15+(T.some(t=>B.includes(t))?6:0)-(f.chk?/add up/.test(f.chk)?6:2:0),k=f.id,o=seen.get(k);if(!o||s>o[0])seen.set(k,[s,f])});
+  return[...seen.values()].sort((a,b)=>b[0]-a[0]).map(x=>x[1])}
+async function searchOFF(q,again){const c=new AbortController(),t=setTimeout(()=>c.abort(),15000);try{const r=await fetch(`https://world.openfoodfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(q)}&json=1&page_size=30&tagtype_0=countries&tag_contains_0=contains&tag_0=united-states&fields=code,product_name,brands,serving_size,serving_quantity,nutriments`,{signal:c.signal});if(!r.ok){if(r.status===503&&!again){await new Promise(z=>setTimeout(z,1500));return searchOFF(q,1)}throw 0}const j=await r.json();
+  return(j.products||[]).map(p=>{const m=fromOFF(p,normCode(p.code));if(m.n.kcal==null||m.n.p==null||!m.name)return null;return{id:'O'+nozero(p.code),name:m.name,brand:m.brand,pre:m,v:KEYS.map(k=>m.n[k]==null?null:m.n[k]*100/m.sg),por:[[m.sl,m.sg]],n:Object.keys(m.n).length}})}finally{clearTimeout(t)}}
+const brandRow=(f,i)=>{const s=f.por[0],k=s?s[1]/100:1;return`<button class="it" data-b="${i}"><div class="t"><span class="dim xs">${esc(f.brand||'Store brand')}</span><span style="white-space:normal">${esc(f.name)}</span><span class="dim xs" style="margin-top:2px">P ${fmt((f.v[1]||0)*k)}, C ${fmt((f.v[2]||0)*k)}, F ${fmt((f.v[3]||0)*k)}${f.chk?` <span class="tag ck" style="display:inline-block">${/add up/.test(f.chk)?'check label':esc((f.when||'').slice(0,4))+' label'}</span>`:''}</span></div><div class="n" style="text-align:right">${fmt((f.v[0]||0)*k,'kcal')}<div class="dim xs" style="font-weight:400">${s?esc(s[0].length>14?s[0].slice(0,13)+'…':s[0]):'per 100 g'}</div></div></button>`};
+// draws into box; onPick gets a food that is ready to log
+function brandView(box,q,onPick){let run=0;const mineHit=mine().filter(f=>f.brand&&plain(q).every(w=>plain(f.brand+' '+f.name).includes(w)));
+  const show=(L,{off,msg}={})=>{const all=[...mineHit.map(f=>({...f,own:1,por:f.por||[]})),...L.filter(f=>!mineHit.some(m=>m.id===f.id))];
+    box.innerHTML=(msg?`<p class="note">${msg}</p>`:'')+all.map(brandRow).join('')+(all.length||msg?'':`<p class="empty">No brand match for "${esc(q)}". Try the brand plus one word, like "fage 0%".</p>`)+(off?'<p class="dim xs" style="margin-top:10px">From Open Food Facts, filled in by volunteers.</p>':`<button class="btn alt" id="bo" style="margin-top:14px">Look in Open Food Facts too</button>`)+`<div class="two" style="margin-top:10px">${CAN_SCAN?'<button class="btn alt" id="bs">Scan it</button>':''}<button class="btn alt" id="bn">Enter the label</button></div>`;
+    $$('[data-b]',box).forEach(b=>b.onclick=()=>{const f=all[+b.dataset.b];if(f.own)return onPick(food(f.id));if(f.pre)return foodEdit(null,onPick,'',f.pre);TMP[f.id]=f;onPick(f)});
+    const o=$('#bo',box);if(o)o.onclick=async()=>{o.disabled=true;o.textContent='Looking…';const me=++run;try{const R=rankBrands(await searchOFF(q),q);if(me===run&&box.isConnected)show([...L,...R.filter(f=>!L.some(x=>nozero(x.id)===nozero(f.id)))],{off:1,msg:R.length?'':'Open Food Facts had nothing for that either. Scan it or enter the label once, and Orbit will remember it.'})}catch{if(me===run&&box.isConnected){o.disabled=false;o.textContent='Could not reach it. Try again'}}};
+    const s=$('#bs',box);if(s)s.onclick=()=>scanSheet(onPick);$('#bn',box).onclick=()=>foodEdit(null,onPick,q)};
+  box.innerHTML='<p class="empty">Searching name brands…</p>';const me=++run;
+  fdc(q,50).then(async r=>{const L=rankBrands(r.map(fromFDC),q);if(!L.length&&!mineHit.length){const R=await searchOFF(q).then(x=>rankBrands(x,q),()=>[]);if(me===run&&box.isConnected)show(R,{off:1});return}if(me===run&&box.isConnected)show(L)}).catch(e=>{if(me!==run||!box.isConnected)return;
+    if(e.code!=='key'&&navigator.onLine!==false){box.innerHTML='<p class="empty">Checking Open Food Facts…</p>';const note=e.code==='limit'?'USDA brand search is at its limit for now, so these are from Open Food Facts. Your own free USDA key fixes this. Add it in Settings, under Name brand search.':'USDA did not answer, so these are from Open Food Facts.';
+      return searchOFF(q).then(R=>{if(me===run&&box.isConnected)show(rankBrands(R,q),{off:1,msg:note})}).catch(()=>{if(me===run&&box.isConnected)show([],{off:1,msg:e.code==='limit'?'Both brand databases are busy. Wait a minute and try again, or add your own free USDA key in Settings.':'The brand databases did not answer. Try again in a minute.'})})}
+    show([],{msg:e.code==='key'?'Your USDA key was not accepted. Check it in Settings, under Name brand search.':'Name brand search needs a connection. Brands you already logged still work offline.'})})}
+const keepFood=f=>{if(TMP[f.id]&&!(S.food[f.id]&&!S.food[f.id].del)){const{n,when,...x}=f;put('food:'+f.id,{...x,u:Date.now()});delete TMP[f.id]}};
+async function byBarcode(code){const n=nozero(code),set=[...new Set([n.padStart(14,'0'),n.padStart(13,'0'),n.padStart(12,'0'),n])];const r=await fdc(set.join(' '),10);return r.filter(x=>nozero(x.gtinUpc)===n).sort((a,b)=>String(b.modifiedDate||b.publishedDate||'').localeCompare(a.modifiedDate||a.publishedDate||'')).map(fromFDC).find(Boolean)||null}
+
 function scanSheet(cb){sheet('Scan a barcode',async M=>{M.innerHTML=`<div style="position:relative;border-radius:20px;overflow:hidden;background:#000;aspect-ratio:4/3"><video id="vd" playsinline muted style="width:100%;height:100%;object-fit:cover;display:block"></video><div style="position:absolute;inset:26% 9%;border:2.5px solid var(--gold);border-radius:14px"></div></div><p class="dim" id="vs" style="text-align:center;margin:12px 0">Starting the camera…</p><label class="fl">Or type the number under the bars<input id="bn" inputmode="numeric" autocomplete="off"></label><button class="btn alt" id="bg" style="margin-top:12px">Look it up</button>`;
   const v=$('#vd',M),st=$('#vs',M);let done=false,ms=null;const stop=()=>{ms?.getTracks().forEach(t=>t.stop());ms=null};
   const hit=c=>{if(done)return;done=true;stop();st.textContent='Looking it up…';lookup(c,f=>{while(stack.length&&stack.at(-1).el!==M.parentNode)stack.pop().el.remove();if(stack.at(-1)?.el===M.parentNode)stack.pop().el.remove();cb(f)})};
@@ -563,9 +618,10 @@ function settingsSheet(){sheet('Settings',M=>{const inp=(k,u)=>`<input data-p="$
   M.innerHTML=[['Lifting day','L'],['Off day','R']].map(([h,s])=>`<h2 class="sec">${h}</h2><div class="set"><span class="grow">Calories</span>${inp('k'+s,h+' calories')}</div><div class="set"><span class="grow">Protein (g)</span>${inp('p'+s,h+' protein')}</div><div class="set"><span class="grow">Carbs (g)</span>${inp('c'+s,h+' carbs')}</div><div class="set"><span class="grow">Fat (g)</span>${inp('f'+s,h+' fat')}</div><p class="dim sm" style="margin-top:6px">${mac(s)}</p>`).join('')+
   `<h2 class="sec">Usual off days</h2><div class="chips">${['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map((n,i)=>`<button class="chip ${pref('rest').includes(i)?'on':''}" data-w="${i}">${n}</button>`).join('')}</div><p class="dim sm">You can still flip any single day on the Today page.</p>
   <h2 class="sec">Meal names</h2>${slots().map((s,i)=>`<input data-sl="${i}" value="${esc(s)}" style="margin-bottom:8px" aria-label="Meal ${i+1}">`).join('')}
+  ${HOSTED?`<h2 class="sec">Name brand search</h2><p class="dim sm">Works right away with a shared USDA key, but that one runs out after only a few searches an hour. Your own free key allows 1,000 an hour. Get one at <a href="https://fdc.nal.usda.gov/api-key-signup" target="_blank" rel="noopener" style="color:var(--gold2)">fdc.nal.usda.gov/api-key-signup</a>, then paste it here. It stays on this phone.</p><input id="uk" autocomplete="off" autocapitalize="off" spellcheck="false" value="${esc(pref('usdaKey')||'')}" placeholder="USDA key (optional)" aria-label="USDA key" style="margin-top:8px">`:''}
   <h2 class="sec">App</h2><button class="set" id="iw"><span class="grow">Weight tracking</span><b>${pref('weigh')?'On':'Off'}</b></button><button class="set" id="in"><span class="grow">Opening animation</span><b>${pref('intro')?'On':'Off'}</b></button><button class="set" id="sy"><span class="grow">Saving and backups</span>${ic('fwd').replace('<svg','<svg width="20" fill="none" stroke="currentColor" stroke-width="2"')}</button><p class="dim xs" style="margin-top:14px">Orbit ${VER}</p>`;
   $$('[data-p]',M).forEach(i=>i.onchange=()=>{const v=num(i.value);if(!v){i.value=pref(i.dataset.p);return}setPref(i.dataset.p,v);render();stack.at(-1).draw()});$$('[data-w]',M).forEach(b=>b.onclick=()=>{const w=+b.dataset.w,a=pref('rest');setPref('rest',a.includes(w)?a.filter(x=>x!==w):[...a,w]);render();b.classList.toggle('on')});
-  $$('[data-sl]',M).forEach(i=>i.onchange=()=>{const a=[...slots()];a[+i.dataset.sl]=i.value.trim()||DEF.slots[+i.dataset.sl];setPref('slots',a);render()});$('#iw',M).onclick=()=>{setPref('weigh',!pref('weigh'));render();stack.at(-1).draw()};$('#in',M).onclick=()=>{setPref('intro',!pref('intro'));stack.at(-1).draw()};$('#sy',M).onclick=syncSheet})}
+  $$('[data-sl]',M).forEach(i=>i.onchange=()=>{const a=[...slots()];a[+i.dataset.sl]=i.value.trim()||DEF.slots[+i.dataset.sl];setPref('slots',a);render()});const uk=$('#uk',M);if(uk)uk.onchange=async()=>{const v=uk.value.trim();setPref('usdaKey',v);if(!v)return say('Using the shared key');try{await fdc('fage '+Date.now()%97,1);say('Your key works')}catch(e){say(e.code==='key'?'USDA did not accept that key':'Saved. Could not test it right now')}};$('#iw',M).onclick=()=>{setPref('weigh',!pref('weigh'));render();stack.at(-1).draw()};$('#in',M).onclick=()=>{setPref('intro',!pref('intro'));stack.at(-1).draw()};$('#sy',M).onclick=syncSheet})}
 function syncSheet(){const sh=sheet('Saving and backups',async M=>{const nd=Object.keys(S.day).filter(d=>live(d).length).length;
   const msg=db?state==='ok'?['Everything is saved','On this device and in your private cloud storage.']:state==='off'?['Waiting to sync','Your entries are safe on this device. They upload by themselves when the connection is back.']:['Saving…','This takes a second.']:localOK?['Saved on this device','Two copies are kept on this phone. Save a backup file now and then too.']:['This browser is blocking storage','Entries will be lost when you close the page. Save a backup file before you leave.'];
   const del=Object.keys(S.day).filter(d=>d>=shift(today(),-30)).flatMap(d=>Object.values(S.day[d].e).filter(e=>e.del).map(e=>[d,e])).sort((a,b)=>b[1].u-a[1].u).slice(0,15);
@@ -616,5 +672,5 @@ async function start(h){
 }
 window.claude?.hot?.snapshot?.(()=>({tab:view.tab,draft}));
 window.claude?.hot?.ready?window.claude.hot.ready(start):start(window.claude?.hot?.data??{});
-window.orbit={readRecipe,ingredient,REC,BY,S,search,parseList,readCrono,total,food,merge,absorb,dump,view,render};
+window.orbit={...(HOSTED?{fromFDC,rankBrands,byBarcode}:{}),readRecipe,ingredient,REC,BY,S,search,parseList,readCrono,total,food,merge,absorb,dump,view,render};
 }
